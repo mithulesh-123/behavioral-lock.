@@ -37,9 +37,20 @@ data class TouchPoint(
     val x: Float,         // screen pixels
     val y: Float,
     val fingers: Int,     // how many fingers were down at this moment
-    val pressure: Float,  // 1.0 on phones that do not report real pressure
-    val phase: TouchPhase = TouchPhase.MOVE
-)
+    val pressure: Float,  // raw pressure (1.0 on phones that do not report live capacitive pressure)
+    val phase: TouchPhase = TouchPhase.MOVE,
+    val size: Float = 0f,       // normalized contact patch size from MotionEvent.getSize
+    val touchMajor: Float = 0f, // major axis of contact ellipse in pixels
+    val touchMinor: Float = 0f  // minor axis of contact ellipse in pixels
+) {
+    /** Peak contact ellipse area in px^2: PI * (touchMajor / 2) * (touchMinor / 2). */
+    val contactEllipseAreaPx2: Float
+        get() {
+            if (!touchMajor.isFinite() || !touchMinor.isFinite() || touchMajor <= 0f) return 0f
+            val minor = if (touchMinor > 0f) touchMinor else touchMajor
+            return (Math.PI * (touchMajor * 0.5) * (minor * 0.5)).toFloat()
+        }
+}
 
 /** One motion sample, already reduced to what we actually score. */
 data class MotionPoint(

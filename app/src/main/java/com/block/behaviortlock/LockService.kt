@@ -1,6 +1,7 @@
 package com.block.behaviortlock
 
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -8,29 +9,21 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
 
 // ---------------------------------------------------------------------------
-// LockService.kt — keeps the app alive and notices when the screen turns on.
-//
-// Why a foreground service: on this POCO (MIUI) the system aggressively kills
-// background apps. A foreground service with a visible notification is the only
-// reliable way to stay running so the lock can catch the screen turning on.
-//
-// Note: ACTION_SCREEN_ON / ACTION_SCREEN_OFF are protected broadcasts, so they
-// CANNOT be declared in the manifest. They must be registered at runtime, which
-// is exactly what onStartCommand does.
+// LockService.kt — foreground service keeping TapMotion Lock responsive to
+// SCREEN_ON / SCREEN_OFF across background restrictions on Android 12-16+.
 // ---------------------------------------------------------------------------
 
 class LockService : Service() {
 
     private val TAG = "BHT/LockService"
-
     private var screenReceiverRegistered = false
 
-    /** Receives screen on/off while the service runs. */
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -41,11 +34,7 @@ class LockService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     Log.d(TAG, "Screen off")
                     screenOffAt = System.currentTimeMillis()
-                    // Arm the safety net the moment the phone locks.
-                    val profile = ProfileStore.load(context)
-                    if (profile.lockEnabled) {
-                        Watchdog.arm(context)
-                    }
+                    LockOverlay.onScreenOff()
                 }
             }
         }
@@ -61,7 +50,6 @@ class LockService : Service() {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
             }
-            // API 33+ requires an explicit export flag on runtime receivers.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
@@ -71,13 +59,13 @@ class LockService : Service() {
         }
 
         handleIntent(intent)
-        // Restart if the system kills us.
         return START_STICKY
     }
 
     private fun handleIntent(intent: Intent?) {
         when (intent?.action) {
             ACTION_STOP -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return
             }
@@ -89,19 +77,13 @@ class LockService : Service() {
         val profile = ProfileStore.load(this)
         if (!profile.lockEnabled) return
 
-        // SAFETY: without device-admin we have no PIN fallback underneath, so
-        // showing a lock we cannot guarantee to unlock could strand the user.
-        // In that case we only show the lock if the routine is actually usable.
-        val admin = AdminReceiver.isAdminActive(this)
-        val routineUsable = profile.enrolledTrace != null &&
-            profile.enrolledSession().events.size >= 2
-        if (!admin && !routineUsable) {
-            Log.w(TAG, "Lock on but not usable and no admin rights — not locking")
+        // Uses Profile.isRoutineUsable() so both multi-action and stringMode work.
+        if (!profile.isRoutineUsable()) {
+            Log.w(TAG, "Lock enabled but routine is not usable — skipping lock")
             return
         }
 
-        // Respect the user's "lock after screen off" delay. 0 = immediately.
-        if (profile.lockDelaySeconds > 0) {
+        if (profile.lockDelaySeconds > 0 && screenOffAt > 0L) {
             val sinceOff = System.currentTimeMillis() - screenOffAt
             if (sinceOff < profile.lockDelaySeconds * 1000L) return
         }
@@ -110,35 +92,16 @@ class LockService : Service() {
     }
 
     private fun showLockUi() {
-        // Strong mode (device owner): the keyguard is disabled, so our Activity
-        // genuinely is the lock screen and unlocking it works.
-        //
-        // Base mode (any phone): we CANNOT dismiss the Android keyguard, so we
-        // do not try. Instead we draw a full-screen overlay on top of whatever
-        // is showing and remove it ourselves when the gesture matches.
-        if (AdminReceiver.isDeviceOwner(this)) {
-            showLockActivity()
-            return
-        }
         if (!LockOverlay.canDraw(this)) {
-            // Do NOT fail silently. Previously this returned quietly, so
-            // pressing "Lock now" appeared to do nothing at all with no clue
-            // why. Tell the user exactly what is missing and open the screen
-            // where they can grant it.
-            Log.w(TAG, "Overlay permission not granted — not locking")
+            Log.w(TAG, "Overlay permission not granted — notifying user")
             notifyPermissionMissing()
             return
         }
         LockOverlay.show(this)
     }
 
-    /**
-     * Tell the user the lock cannot run because the overlay permission is
-     * missing, and point them at the settings screen that fixes it.
-     */
     private fun notifyPermissionMissing() {
         try {
-            // Foreground so the notice is visible immediately.
             startForegroundCompat()
 
             val open = Intent(this, MainActivity::class.java).apply {
@@ -157,16 +120,14 @@ class LockService : Service() {
                 Notification.Builder(this)
             }
             val notification = builder
-                .setContentTitle("Lock needs one permission")
+                .setContentTitle("TapMotion Lock needs overlay permission")
                 .setContentText("Tap to allow \"Display over other apps\"")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setContentIntent(pending)
                 .setOngoing(true)
                 .build()
 
-            // The string form is used deliberately: the typed getSystemService
-            // overload does not resolve reliably in this Service subclass.
-            val manager = getSystemService("notification") as? NotificationManager
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             manager?.notify(NOTIFICATION_ID_PERMISSION, notification)
         } catch (t: Throwable) {
             Log.e(TAG, "Could not show permission prompt", t)
@@ -177,30 +138,38 @@ class LockService : Service() {
         val intent = Intent(this, LockActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
             )
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Required to start an activity from the background on Android 10+.
-            startActivity(intent)
-        } else {
-            startActivity(intent)
-        }
+        startActivity(intent)
     }
 
     override fun onDestroy() {
         LockOverlay.dismiss()
         if (screenReceiverRegistered) {
-            try { unregisterReceiver(screenReceiver) } catch (_: Throwable) { }
+            runCatching { unregisterReceiver(screenReceiver) }
             screenReceiverRegistered = false
         }
         super.onDestroy()
     }
 
-    // -- foreground notification ------------------------------------------------
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            if (manager.getNotificationChannel(LockApp.CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    LockApp.CHANNEL_ID,
+                    getString(R.string.notification_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply { setShowBadge(false) }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
 
     private fun startForegroundCompat() {
+        ensureChannel()
         val openIntent = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java),
@@ -221,14 +190,16 @@ class LockService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
     }
 
-    /** Remembered so the "lock after delay" option can work. */
     companion object {
         private const val NOTIFICATION_ID = 1001
         private const val NOTIFICATION_ID_PERMISSION = 1002
@@ -251,9 +222,14 @@ class LockService : Service() {
         }
 
         fun showLockNow(context: Context) {
-            context.startService(Intent(context, LockService::class.java).apply {
+            val intent = Intent(context, LockService::class.java).apply {
                 action = ACTION_SHOW_LOCK
-            })
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
     }
 }

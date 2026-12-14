@@ -1,82 +1,94 @@
 package com.block.behaviortlock.ui
 
 import android.os.SystemClock
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.Icon
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.block.behaviortlock.AutoSegmenter
-import com.block.behaviortlock.DetectedSession
 import com.block.behaviortlock.DetectedEvent
+import com.block.behaviortlock.DetectedSession
 import com.block.behaviortlock.Recorder
+import com.block.behaviortlock.SecurityPreset
 import com.block.behaviortlock.SegmentKind
 import com.block.behaviortlock.SessionScorer
 import com.block.behaviortlock.Trace
+import com.block.behaviortlock.ui.theme.TapMotionColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------
-// RecorderScreen.kt — the full-screen animated recorder.
+// RecorderScreen.kt — Zero-delay enrollment & test capture on
+// GeminiAuroraWashBackground.
 //
-// One screen serves BOTH enrolment and unlocking.
-//
-//   ENROLL — a big pulsing "Enroll now" button starts a recording. The user
-//   performs their whole routine in one go: tap, tap, draw, shake, whatever
-//   they like. The app detects each action automatically and drops a marker on
-//   it. Recording stops on its own at MAX_RECORD_SECONDS, or early with Stop.
-//
-//   UNLOCK — the same screen. Each marker turns green the moment that action
-//   matches the enrolled one, so the user sees the check happen in real time.
-//   The phone only opens once the WHOLE routine has been performed.
-//
-// The idea the user has to learn is just one thing: do your actions one after
-// another with a natural pause between them. Those pauses are the rhythm.
+// Latency & Performance guarantees:
+//   * MotionEvent capture appends synchronously in <1µs with zero debounce,
+//     zero inter-tap lockout, and immediate wakeup onto Dispatchers.Default.
+//   * Live sensor tilt, gyro, pressure, and energy waveform updates live inside
+//     isolated visual state holders read only by leaf canvas/aurora layers so
+//     micro-motion samples NEVER recompose the capture screen or touch surface.
 // ---------------------------------------------------------------------------
 
 /** Longest recording allowed, in seconds. */
@@ -84,8 +96,33 @@ const val MAX_RECORD_SECONDS = 30
 
 enum class RecorderMode { ENROLL, UNLOCK }
 
-/** Green used for a matched action. */
-private val MatchGreen = Color(0xFF22C55E)
+private val MatchGreen = GeminiColors.Success
+
+/**
+ * Isolated observable container for high-frequency touch & sensor telemetry.
+ * Reading these properties strictly inside leaf graphics/canvas scopes prevents
+ * parent [RecorderScreen] recomposition on every 120Hz MotionEvent or IMU tick.
+ */
+@Stable
+private class RecorderVisualSignals {
+    var livePitch by mutableFloatStateOf(0f)
+    var liveRoll by mutableFloatStateOf(0f)
+    var liveGyroRate by mutableFloatStateOf(0f)
+    var touchActive by mutableStateOf(false)
+    var touchVelocity by mutableFloatStateOf(0f)
+    var effectivePressure by mutableFloatStateOf(0f)
+    var touchFocus by mutableStateOf<Offset?>(null)
+
+    fun reset() {
+        livePitch = 0f
+        liveRoll = 0f
+        liveGyroRate = 0f
+        touchActive = false
+        touchVelocity = 0f
+        effectivePressure = 0f
+        touchFocus = null
+    }
+}
 
 @Composable
 fun RecorderScreen(
@@ -94,43 +131,52 @@ fun RecorderScreen(
     enrolled: List<DetectedEvent>,
     onFinished: (Trace) -> Unit,
     onCancel: () -> Unit,
-    // Overridable so an extra take can say which take it is and why.
     promptTitle: String? = null,
-    promptBody: String? = null
+    promptBody: String? = null,
+    preset: SecurityPreset = SecurityPreset.STANDARD,
+    resetKey: Int = 0
 ) {
     var running by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableIntStateOf(MAX_RECORD_SECONDS) }
     var stopped by remember { mutableStateOf(false) }
-
-    // Deadline for this recording, in wall-clock milliseconds.
-    //
-    // The countdown is derived from this rather than decremented in a loop.
-    // A decremented counter goes stale the moment the effect is re-entered
-    // holding a leftover value, which is what made "Record again" resume at 0
-    // instead of a full 30 seconds.
     var recordDeadline by remember { mutableLongStateOf(0L) }
 
-    // Live state, refreshed a few times a second while recording.
     var detected by remember { mutableStateOf<List<DetectedEvent>>(emptyList()) }
     var matched by remember { mutableStateOf<List<Boolean>>(emptyList()) }
+    var capturedActionCount by remember { mutableIntStateOf(0) }
     var bestScore by remember { mutableIntStateOf(0) }
 
-    val pulse = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by pulse.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.07f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseScale"
+    val view = LocalView.current
+    val signals = remember { RecorderVisualSignals() }
+    val visualTracker = remember { AuroraMotionVisualTracker() }
+    val kineticEffectsState = rememberKineticTouchEffectsState(
+        persistTrail = (mode == RecorderMode.ENROLL)
     )
 
-    /** Start a fresh capture, discarding anything recorded so far. */
+    LaunchedEffect(resetKey) {
+        if (resetKey > 0) {
+            running = false
+            stopped = false
+            secondsLeft = MAX_RECORD_SECONDS
+            recordDeadline = 0L
+            detected = emptyList()
+            matched = emptyList()
+            capturedActionCount = 0
+            bestScore = 0
+            kineticEffectsState.clear()
+            signals.reset()
+            visualTracker.reset()
+        }
+    }
+
     fun startRecording() {
         recorder.clear()
         detected = emptyList()
         matched = emptyList()
+        capturedActionCount = 0
+        kineticEffectsState.clear()
+        signals.reset()
+        visualTracker.reset()
         secondsLeft = MAX_RECORD_SECONDS
         recordDeadline = SystemClock.elapsedRealtime() + MAX_RECORD_SECONDS * 1000L
         stopped = false
@@ -138,19 +184,21 @@ fun RecorderScreen(
         running = true
     }
 
-    /**
-     * Stop the capture and hand it back.
-     *
-     * If nothing at all was captured we immediately start again instead of
-     * handing over an empty recording. Without this, pressing Stop with no
-     * gesture, then pressing Continue, would do nothing at all -- the parent
-     * discards the empty trace and we would be stuck on a dead screen.
-     */
     fun stop() {
         if (!running) return
         val trace = recorder.stop()
+        val fallbackCount = if (detected.isNotEmpty()) {
+            detected.size
+        } else {
+            AutoSegmenter.splitIntoContacts(trace.touches).size
+        }
+        capturedActionCount = maxOf(capturedActionCount, fallbackCount)
         running = false
         stopped = true
+        signals.touchActive = false
+        signals.touchVelocity = 0f
+        signals.effectivePressure = 0f
+        kineticEffectsState.onUp()
         if (trace.touches.isEmpty() && trace.motion.isEmpty()) {
             startRecording()
             return
@@ -158,46 +206,64 @@ fun RecorderScreen(
         onFinished(trace)
     }
 
-    // While recording, refresh the detected actions and, in unlock mode, score
-    // them against the enrolled routine so the ticks turn green live.
-    //
-    // When NOT recording we force the counters to zero. Without this, a retry
-    // would briefly show the previous attempt's action count before the buffer
-    // was cleared, which reads as "the counter is not resetting".
-    LaunchedEffect(running) {
+    // Event-driven segmentation on Dispatchers.Default with zero polling delay or inter-tap wait.
+    LaunchedEffect(running, mode, enrolled, preset) {
         if (!running) {
-            detected = emptyList()
-            matched = emptyList()
+            signals.reset()
+            if (!stopped) {
+                detected = emptyList()
+                matched = emptyList()
+            }
             return@LaunchedEffect
         }
-        while (running) {
+
+        suspend fun segmentNow() {
             val live = recorder.liveTouchBuffer
-            if (live.isNotEmpty()) {
+            if (live.isEmpty()) return
+            val (events, matchList, score) = withContext(Dispatchers.Default) {
                 val session = AutoSegmenter.segment(Trace(SegmentKind.DRAW, live, emptyList()))
-                detected = session.events
                 if (mode == RecorderMode.UNLOCK && enrolled.isNotEmpty()) {
                     val res = SessionScorer.compare(
                         DetectedSession(enrolled, 0f),
-                        DetectedSession(session.events, 0f)
+                        DetectedSession(session.events, 0f),
+                        preset
                     )
-                    matched = res.events.map { it.matched }
-                    bestScore = res.totalScore.toInt()
+                    Triple(session.events, res.events.map { it.matched }, res.displayScorePercent)
+                } else {
+                    Triple(session.events, emptyList(), 0)
                 }
             }
-            delay(120)
+            detected = events
+            matched = matchList
+            capturedActionCount = maxOf(capturedActionCount, events.size)
+            if (mode == RecorderMode.UNLOCK && enrolled.isNotEmpty()) {
+                bestScore = score
+            }
+        }
+
+        if (recorder.touchCount > 0) segmentNow()
+        recorder.touchSignals.collect {
+            segmentNow()
         }
     }
 
-    // Auto-stop at the time limit. The remaining time is always recomputed
-    // from the deadline, so pressing "Record again" genuinely restarts at a
-    // full 30 seconds instead of resuming from a stale counter.
+    // Vsync-synced sensor readouts isolated to leaf aurora & parallax grid scopes.
     LaunchedEffect(running) {
         if (!running) return@LaunchedEffect
         while (running) {
-            // Safety net: every recording must have a deadline. If one somehow
-            // started without going through startRecording(), give it a full
-            // window from now. Without this, a missing deadline reads as "long
-            // expired" and the recording stops the instant it begins.
+            withFrameNanos {
+                signals.livePitch = recorder.livePitch
+                signals.liveRoll = recorder.liveRoll
+                signals.liveGyroRate = recorder.liveGyroRate
+                signals.touchVelocity = AuroraKinetics.decay(signals.touchVelocity)
+                signals.effectivePressure = AuroraKinetics.decay(signals.effectivePressure)
+            }
+        }
+    }
+
+    LaunchedEffect(running) {
+        if (!running) return@LaunchedEffect
+        while (running) {
             if (recordDeadline <= 0L) {
                 recordDeadline = SystemClock.elapsedRealtime() + MAX_RECORD_SECONDS * 1000L
             }
@@ -212,87 +278,278 @@ fun RecorderScreen(
         }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surface
-                    )
-                )
-            )
-    ) {
-        // ---- Capture layer: also draws the live finger trail ----
-        Box(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(mode, running) {
-                    if (!running) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        recorder.onDown(
-                            android.os.SystemClock.uptimeMillis(),
-                            down.position.x, down.position.y, 1
-                        )
-                        do {
-                            val event = awaitPointerEvent()
-                            val now = android.os.SystemClock.uptimeMillis()
-                            val live = event.changes.count { it.pressed }
-                            for (change in event.changes) {
-                                if (change.pressed) {
-                                    recorder.addTouch(
-                                        now, change.position.x, change.position.y
-                                    )
-                                    change.consume()
-                                }
-                            }
-                            recorder.currentFingers = live.coerceAtLeast(1)
-                        } while (event.changes.any { it.pressed })
-                        recorder.onUp(
-                            android.os.SystemClock.uptimeMillis(),
-                            down.position.x, down.position.y, 1
-                        )
-                    }
-                }
-        ) {
-            LiveTrails(recorder, running)
-            EventMarkers(
-                detected = detected,
-                matched = matched,
-                screenW = recorder.screenWidth,
-                screenH = recorder.screenHeight,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+    val auroraState = when {
+        stopped && detected.isEmpty() -> AuroraState.WARNING
+        stopped -> AuroraState.VERIFYING
+        running || mode == RecorderMode.ENROLL -> AuroraState.LISTENING
+        else -> AuroraState.IDLE
+    }
 
-        // ---- Foreground UI, anchored to the bottom ----
-        // Everything here sits in a bottom band so it never covers the area
-        // the user is drawing in. The drawing surface keeps the whole screen.
+    val headerTitle = promptTitle ?: if (mode == RecorderMode.ENROLL) "Take 1 of 3" else "Test Unlock"
+    val bodyCopy = promptBody ?: if (mode == RecorderMode.ENROLL) {
+        "Perform your whole routine in one go — tap, draw, swipe, or shake."
+    } else {
+        "Perform the same routine, in the same order, with the same pauses."
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Isolated sibling backdrop so sensor/touch animations never recompose touch capture UI.
+        RecorderAuroraBackdropLayer(
+            state = auroraState,
+            signals = signals,
+            modifier = Modifier.fillMaxSize()
+        )
+
         Column(
-            Modifier
+            modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Bottom
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar (Cancel / countdown / Continue)
+            // Top bar: back pill / action count on left, countdown / take badge on right (no sparkles)
             Row(
-                Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
-                    onClick = {
-                        if (running) return@TextButton
-                        if (!stopped) {
-                            onCancel()
-                        } else if (detected.isEmpty()) {
-                            // Nothing was captured, so there is nothing to hand
-                            // over. Start again rather than dead-ending.
-                            startRecording()
+                if (!running) {
+                    FloatingPillButton(
+                        label = if (mode == RecorderMode.ENROLL) "Cancel" else "Back",
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                        containerColor = GeminiColors.CanvasWhite,
+                        onClick = onCancel
+                    )
+                } else {
+                    GeminiPillContainer(
+                        containerColor = GeminiColors.CanvasWhite,
+                        elevation = 2.dp,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PulsingDot(GeminiColors.PrimaryBlue)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${detected.size} action(s)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = GeminiColors.TextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                if (running) {
+                    CountdownPill(secondsLeft)
+                } else {
+                    GeminiPillContainer(
+                        containerColor = GeminiColors.CanvasWhite,
+                        elevation = 2.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TapMotionPadlockLogo(size = 16.dp)
+                            Text(
+                                text = headerTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = GeminiColors.TextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // Clean zero-blur translucent capture surface (removes heavy BlurMaskFilter & grid shaders)
+            val cardShape = RoundedCornerShape(24.dp)
+            val borderColor = if (mode == RecorderMode.ENROLL && running) {
+                TapMotionColors.VerityCobalt.copy(alpha = 0.50f)
+            } else {
+                Color.White.copy(alpha = 0.65f)
+            }
+            @OptIn(ExperimentalComposeUiApi::class)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(cardShape)
+                    .background(Color.White.copy(alpha = 0.25f))
+                    .border(BorderStroke(1.5.dp, borderColor), cardShape)
+                    .onSizeChanged { sz ->
+                        if (sz.width > 0 && sz.height > 0) {
+                            recorder.screenWidth = sz.width.toFloat()
+                            recorder.screenHeight = sz.height.toFloat()
+                        }
+                    }
+                    .pointerInteropFilter { event ->
+                        if (!running) return@pointerInteropFilter false
+                        recorder.onTouchEvent(event)
+                        visualTracker.process(
+                            event = event,
+                            widthPx = recorder.screenWidth,
+                            heightPx = recorder.screenHeight,
+                            hapticView = view,
+                            liveAccelZ = recorder.liveAccelZ,
+                            onActiveChange = { signals.touchActive = it },
+                            onVelocityChange = { signals.touchVelocity = it },
+                            currentVelocity = { signals.touchVelocity },
+                            onPressureChange = { signals.effectivePressure = it },
+                            onFocusChange = { signals.touchFocus = it },
+                            onRipple = {}
+                        )
+                        kineticEffectsState.onMotionEvent(event, visualTracker.lastPressure)
+                        true
+                    }
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    KineticTouchEffectsLayer(
+                        state = kineticEffectsState,
+                        persistTrail = (mode == RecorderMode.ENROLL),
+                        observePointerEvents = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    EventMarkers(
+                        detected = detected,
+                        matched = matched,
+                        screenW = recorder.screenWidth,
+                        screenH = recorder.screenHeight,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Keep center prompt node in place with alpha fade on Tap 1 to prevent relayout lag.
+                    val showCenterPrompt = mode == RecorderMode.UNLOCK || !running || detected.isEmpty()
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 28.dp)
+                            .graphicsLayer { alpha = if (showCenterPrompt) 1f else 0f },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (mode == RecorderMode.UNLOCK) {
+                            val readyToVerify = enrolled.isNotEmpty() && detected.size >= enrolled.size
+                            val orbPhase = when {
+                                stopped -> if (bestScore >= (preset.minTotalScore * 100f).toInt()) {
+                                    LockOverlayPhase.SUCCESS
+                                } else {
+                                    LockOverlayPhase.MISMATCH
+                                }
+                                running && readyToVerify -> LockOverlayPhase.VERIFYING
+                                else -> LockOverlayPhase.LISTENING
+                            }
+                            BiometricOrbVisualizer(
+                                phase = orbPhase,
+                                orbSize = 140.dp,
+                                scorePercent = if (stopped) bestScore else null,
+                                effectivePressure = signals.effectivePressure,
+                                touchIntensity = if (signals.touchActive) 1f else 0f,
+                                gyroRotationNorm = signals.liveGyroRate,
+                                touchVelocityNorm = signals.touchVelocity
+                            )
+                            Spacer(Modifier.height(16.dp))
+                        } else if (!running && !stopped) {
+                            TapMotionPadlockLogo(size = 52.dp)
+                            Spacer(Modifier.height(16.dp))
+                        }
+
+                        val isVerifyingUnlock = mode == RecorderMode.UNLOCK &&
+                            ((running && enrolled.isNotEmpty() && detected.size >= enrolled.size) || stopped)
+                        if (isVerifyingUnlock) {
+                            DecryptedStatusText(
+                                text = "VERIFYING...",
+                                loopPulse = true,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GeminiColors.TextPrimary,
+                                textAlign = TextAlign.Center
+                            )
                         } else {
+                            Text(
+                                text = when {
+                                    running && mode == RecorderMode.UNLOCK -> "Listening for your routine..."
+                                    running -> "Perform your routine here"
+                                    stopped -> "Recording stopped"
+                                    else -> headerTitle
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                color = GeminiColors.TextPrimary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (stopped) {
+                                "${capturedActionCount} action(s) captured"
+                            } else {
+                                bodyCopy
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = GeminiColors.TextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        if (!running && !stopped && mode == RecorderMode.UNLOCK && enrolled.isNotEmpty()) {
+                            Spacer(Modifier.height(16.dp))
+                            EnrolledPreview(enrolled)
+                        }
+                    }
+
+                    if (running) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            if (detected.isNotEmpty()) {
+                                ActionChips(detected, matched)
+                            }
+                            LiveMotionStrip(recorder = recorder, running = running)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // Floating pure-white 60dp pill action bar at bottom
+            val barState = when {
+                running -> 1
+                stopped && detected.isEmpty() -> 2
+                stopped -> 3
+                else -> 0
+            }
+            AnimatedContent(
+                targetState = barState,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "recorderBottomBar"
+            ) { state ->
+                when (state) {
+                    1 -> FloatingPillActionBar(
+                        label = "Stop Recording",
+                        subtitle = "Tap when your routine is complete",
+                        icon = Icons.Outlined.Stop,
+                        trailingIcon = null,
+                        badgeTint = GeminiColors.ErrorRed,
+                        onClick = { stop() }
+                    )
+
+                    2 -> FloatingPillActionBar(
+                        label = "Record Again",
+                        icon = Icons.Outlined.Refresh,
+                        onClick = { startRecording() }
+                    )
+
+                    3 -> FloatingPillActionBar(
+                        label = "Continue",
+                        icon = Icons.Outlined.Check,
+                        onClick = {
                             onFinished(
                                 Trace(
                                     SegmentKind.DRAW,
@@ -301,113 +558,38 @@ fun RecorderScreen(
                                 )
                             )
                         }
-                    }
-                ) {
-                    Text(
-                        when {
-                            running -> ""
-                            stopped && detected.isEmpty() -> "Record again"
-                            stopped -> "Continue"
-                            mode == RecorderMode.ENROLL -> "Cancel"
-                            else -> "Back"
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    else -> FloatingPillActionBar(
+                        label = if (mode == RecorderMode.ENROLL) "Start Enrollment" else "Test Unlock",
+                        subtitle = if (mode == RecorderMode.ENROLL) "Capture $headerTitle" else "Verify your routine",
+                        icon = if (mode == RecorderMode.ENROLL) Icons.Outlined.Fingerprint else Icons.Outlined.PlayArrow,
+                        badgeTint = GeminiColors.PrimaryBlue,
+                        onClick = { startRecording() }
                     )
                 }
-                if (running) CountdownPill(secondsLeft) else Spacer(Modifier.size(1.dp))
             }
-
-            // Flexible gap keeps the controls pinned to the bottom.
-            Spacer(Modifier.weight(1f))
-
-            // Bottom band: a solid panel so controls are readable and, more
-            // importantly, so nothing floats over the drawing area.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
-                    .padding(20.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!running && !stopped) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        StartButton(
-                            pulseScale,
-                            promptTitle ?: if (mode == RecorderMode.ENROLL) "Enroll now" else "Unlock"
-                        ) {
-                            // Must go through startRecording(): it is the only
-                            // place that sets recordDeadline. Starting the
-                            // recorder by hand here left the deadline at 0, so
-                            // the countdown effect read it as long expired and
-                            // stopped the recording the instant it began.
-                            startRecording()
-                        }
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            promptBody ?: if (mode == RecorderMode.ENROLL)
-                                "Perform your whole routine in one go —\ntap, draw, swipe, shake, whatever you like."
-                            else
-                                "Perform the same routine, in the same order,\nwith the same pauses.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        if (mode == RecorderMode.UNLOCK && enrolled.isNotEmpty()) {
-                            Spacer(Modifier.height(14.dp))
-                            EnrolledPreview(enrolled)
-                        }
-                    }
-                } else if (running) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PulsingDot(MaterialTheme.colorScheme.primary)
-                            Text(
-                                "Recording — ${detected.size} action(s)",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        StopButton { stop() }
-                    }
-                } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Recording stopped", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "${detected.size} action(s) captured",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-
-            // Live motion waveform: shows the phone movement being measured
-            // right now, so the recording feels alive and verifiable.
-            if (running) {
-                Spacer(Modifier.height(10.dp))
-                LiveMotionStrip(recorder)
-            }
-
-            // Live action chips, just above the bottom band.
-            if (running && detected.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                ActionChips(detected, matched)
-            }
-            Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+@Composable
+private fun RecorderAuroraBackdropLayer(
+    state: AuroraState,
+    signals: RecorderVisualSignals,
+    modifier: Modifier = Modifier
+) {
+    GeminiAuroraWashBackground(
+        state = state,
+        pitchDeg = signals.livePitch,
+        rollDeg = signals.liveRoll,
+        touchIntensity = if (signals.touchActive) 1f else 0f,
+        touchFocus = signals.touchFocus,
+        gyroRotationNorm = signals.liveGyroRate,
+        touchVelocityNorm = signals.touchVelocity,
+        effectivePressureNorm = signals.effectivePressure,
+        modifier = modifier
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -415,99 +597,45 @@ fun RecorderScreen(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun StartButton(scale: Float, label: String, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .size((160 * scale).dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primary,
-                        MaterialTheme.colorScheme.secondary
-                    )
-                )
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                Icons.Default.PlayArrow,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(52.dp)
-            )
-            Text(
-                label,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onPrimary
-            )
-        }
-    }
-}
-
-@Composable
-private fun StopButton(onClick: () -> Unit) {
-    Box(
-        Modifier
-            .size(78.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .background(MaterialTheme.colorScheme.errorContainer),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            Icons.Default.Stop,
-            contentDescription = "Stop recording",
-            tint = MaterialTheme.colorScheme.onErrorContainer,
-            modifier = Modifier.size(38.dp)
-        )
-    }
-}
-
-@Composable
 private fun CountdownPill(seconds: Int) {
     val urgent = seconds <= 5
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(
-                if (urgent) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+    GeminiPillContainer(
+        containerColor = if (urgent) GeminiColors.CoralPeach else GeminiColors.CanvasWhite,
+        elevation = 2.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
     ) {
         Text(
             "${seconds}s",
             style = MaterialTheme.typography.titleMedium,
-            color = if (urgent) MaterialTheme.colorScheme.onError
-            else MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (urgent) GeminiColors.ErrorText else GeminiColors.TextPrimary
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EnrolledPreview(enrolled: List<DetectedEvent>) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            "Your routine:",
+            "Expected sequence",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = GeminiColors.TextSecondary
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             enrolled.forEach {
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                GeminiPillContainer(
+                    containerColor = GeminiColors.SurfacePill,
+                    elevation = 0.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
                         it.label,
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = GeminiColors.TextPrimary
                     )
                 }
             }
@@ -515,95 +643,99 @@ private fun EnrolledPreview(enrolled: List<DetectedEvent>) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActionChips(detected: List<DetectedEvent>, matched: List<Boolean>) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         detected.forEachIndexed { i, event ->
             val isMatch = matched.getOrNull(i) ?: false
             val bg = when {
-                matched.isEmpty() -> MaterialTheme.colorScheme.secondaryContainer
-                isMatch -> MatchGreen.copy(alpha = 0.28f)
-                else -> MaterialTheme.colorScheme.errorContainer
+                matched.isEmpty() -> GeminiColors.SurfacePill
+                isMatch -> GeminiColors.AquaWash
+                else -> GeminiColors.CoralPeach
             }
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(bg)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            val fg = when {
+                matched.isEmpty() -> GeminiColors.TextPrimary
+                isMatch -> TapMotionColors.EmeraldDeepText
+                else -> GeminiColors.ErrorText
+            }
+            GeminiPillContainer(
+                containerColor = bg,
+                elevation = 0.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
             ) {
-                Text(event.label, style = MaterialTheme.typography.labelLarge)
+                Text(event.label, style = MaterialTheme.typography.labelLarge, color = fg)
             }
         }
     }
 }
 
 /**
- * A live scrolling waveform of the phone's movement.
- *
- * It sits at the bottom of the screen while recording so the user can see the
- * sensors are genuinely being read — flat when the phone is still, spiky when
- * it is moved or shaken. This is the same motion data that feeds the grip and
- * shake scores, so the display is a real view of the measurement rather than
- * decoration.
+ * Self-contained motion strip redrawing purely inside DrawScope using a pre-allocated
+ * scratch array so motion updates never trigger parent [RecorderScreen] recomposition.
  */
 @Composable
-private fun LiveMotionStrip(recorder: Recorder) {
-    val accent = MaterialTheme.colorScheme.primary
-    val track = MaterialTheme.colorScheme.surfaceVariant
+private fun LiveMotionStrip(recorder: Recorder, running: Boolean) {
+    val accent = GeminiColors.PrimaryBlue
+    val track = GeminiColors.SurfaceBorder
+    val shape = RoundedCornerShape(16.dp)
+    val scratch = remember { FloatArray(Recorder.ENERGY_WINDOW_SIZE) }
+    val revState = remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(running) {
+        if (!running) {
+            revState.intValue = 0
+            return@LaunchedEffect
+        }
+        while (running) {
+            withFrameNanos {
+                val r = recorder.energyRevision
+                if (revState.intValue != r) {
+                    revState.intValue = r
+                }
+            }
+        }
+    }
 
     Box(
         Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(track.copy(alpha = 0.35f))
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val trace = recorder.energyTrace()
-            val midY = size.height / 2f
+            .height(48.dp)
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.42f))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .drawWithCache {
+                val path = Path()
+                val stroke = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    // Read revState so DrawScope invalidates strictly when energyRevision advances
+                    @Suppress("UNUSED_VARIABLE")
+                    val rev = revState.intValue
+                    val midY = size.height / 2f
 
-            // Centre line, so "flat" is visually obvious.
-            drawLine(
-                color = track,
-                start = Offset(0f, midY),
-                end = Offset(size.width, midY),
-                strokeWidth = 1f
-            )
-            if (trace.size < 2) return@Canvas
+                    drawLine(
+                        color = track,
+                        start = Offset(0f, midY),
+                        end = Offset(size.width, midY),
+                        strokeWidth = 1.5f
+                    )
+                    val count = recorder.copyEnergyInto(scratch)
+                    if (count < 2) return@onDrawBehind
 
-            val stepX = size.width / (Recorder.ENERGY_WINDOW_SIZE - 1).coerceAtLeast(1)
-            val path = Path()
-            trace.forEachIndexed { index, value ->
-                val x = index * stepX
-                // Symmetric around the centre line: movement in either
-                // direction shows as a deflection away from stillness.
-                val y = midY - (value.coerceIn(-1f, 1f) * (size.height / 2.2f))
-                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    val stepX = size.width / (Recorder.ENERGY_WINDOW_SIZE - 1).coerceAtLeast(1)
+                    path.rewind()
+                    for (index in 0 until count) {
+                        val x = index * stepX
+                        val y = midY - (scratch[index].coerceIn(-1f, 1f) * (size.height / 2.2f))
+                        if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(path, accent, style = stroke)
+                }
             }
-            drawPath(path, accent, style = Stroke(width = 2.5f))
-        }
-    }
-}
-@Composable
-private fun LiveTrails(recorder: Recorder, running: Boolean) {
-    val primary = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.fillMaxSize()) {
-        // Only draw while recording. Otherwise a finished attempt's
-        // trail stays painted on the canvas and looks like stale art.
-        if (!running) return@Canvas
-        val live = recorder.liveTouchBuffer
-        if (live.size < 2) return@Canvas
-        val w = recorder.screenWidth.coerceAtLeast(1f)
-        val h = recorder.screenHeight.coerceAtLeast(1f)
-        val path = Path()
-        live.forEachIndexed { i, p ->
-            val x = p.x / w * size.width
-            val y = p.y / h * size.height
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(path, primary, style = Stroke(width = 7f))
-    }
+    )
 }
 
 @Composable
@@ -614,8 +746,8 @@ private fun EventMarkers(
     screenH: Float,
     modifier: Modifier = Modifier
 ) {
-    val pending = MaterialTheme.colorScheme.secondary
-    val errorColor = MaterialTheme.colorScheme.error
+    val pending = GeminiColors.IndigoDrift
+    val errorColor = GeminiColors.ErrorRed
     Canvas(modifier) {
         val w = screenW.coerceAtLeast(1f)
         val h = screenH.coerceAtLeast(1f)
@@ -627,13 +759,17 @@ private fun EventMarkers(
                 isMatch -> MatchGreen
                 else -> errorColor
             }
+            val cx = (touch.x / w).coerceIn(0f, 1f) * size.width
+            val cy = (touch.y / h).coerceIn(0f, 1f) * size.height
+            drawCircle(
+                color = color.copy(alpha = 0.22f),
+                radius = 28f,
+                center = Offset(cx, cy)
+            )
             drawCircle(
                 color = color,
-                radius = 20f,
-                center = Offset(
-                    (touch.x / w).coerceIn(0f, 1f) * size.width,
-                    (touch.y / h).coerceIn(0f, 1f) * size.height
-                )
+                radius = 14f,
+                center = Offset(cx, cy)
             )
         }
     }

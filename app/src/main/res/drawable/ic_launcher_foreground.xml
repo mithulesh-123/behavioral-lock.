@@ -1,34 +1,140 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Padlock shackle -->
+
+    <!-- TapMotion Lock Adaptive Foreground: White/Silver Shackle + Green (#5CB82C -> #4AA61B) Padlock Body + Black 'T' -->
+
+    <!-- Subtle silver edge definition around shackle so white shackle remains legible on #FFFFFF Android 12 splash -->
     <path
-        android:strokeColor="#7DD3FC"
-        android:strokeWidth="4"
         android:fillColor="#00000000"
-        android:strokeLineCap="round"
-        android:pathData="M42,46 L42,38 A12,12 0 0,1 66,38 L66,46" />
-    <!-- Padlock body -->
+        android:pathData="M42.2,48.5 L42.2,37.5 A11.8,11.8 0 0,1 65.8,37.5 L65.8,48.5"
+        android:strokeAlpha="0.55"
+        android:strokeColor="#CBD5E1"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="round"
+        android:strokeWidth="6.0" />
+
+    <!-- Primary White/Silver metallic rounded shackle -->
     <path
-        android:fillColor="#7DD3FC"
-        android:pathData="M36,48 L72,48 A4,4 0 0,1 76,52 L76,72 A4,4 0 0,1 72,76 L36,76 A4,4 0 0,1 32,72 L32,52 A4,4 0 0,1 36,48 Z" />
-    <!-- Fingerprint / gesture dot in the middle -->
-    <path
-        android:fillColor="#0B1220"
-        android:pathData="M54,56 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
-    <path
-        android:strokeColor="#0B1220"
-        android:strokeWidth="2.5"
-        android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M46,68 A10,10 0 0,1 46,60" />
+        android:pathData="M42.2,48.5 L42.2,37.5 A11.8,11.8 0 0,1 65.8,37.5 L65.8,48.5"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="66.0"
+                android:endY="48.0"
+                android:startX="42.0"
+                android:startY="24.0"
+                android:type="linear">
+                <item
+                    android:color="#FFFFFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#F1F5F9"
+                    android:offset="0.55" />
+                <item
+                    android:color="#DCE2EA"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle inner specular highlight along shackle arch -->
     <path
-        android:strokeColor="#0B1220"
-        android:strokeWidth="2.5"
-        android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M62,68 A10,10 0 0,0 62,60" />
+        android:pathData="M41.3,47.5 L41.3,37.5 A12.7,12.7 0 0,1 66.7,37.5 L66.7,47.5"
+        android:strokeAlpha="0.65"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.0" />
+
+    <!-- Green Padlock Body (#5CB82C to #4AA61B gradient, gentle curved bottom shield contour) -->
+    <path
+        android:pathData="M34.0,49.8 A3.2,3.2 0 0,1 37.2,46.6 L70.8,46.6 A3.2,3.2 0 0,1 74.0,49.8 L74.0,74.2 C74.0,77.0 64.5,79.6 54.0,79.6 C43.5,79.6 34.0,77.0 34.0,74.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="74.0"
+                android:endY="79.6"
+                android:startX="34.0"
+                android:startY="46.6"
+                android:type="linear">
+                <item
+                    android:color="#5CB82C"
+                    android:offset="0.0" />
+                <item
+                    android:color="#56B126"
+                    android:offset="0.45" />
+                <item
+                    android:color="#4AA61B"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Center vertical sheen matching the signature highlight on the green lock body -->
+    <path
+        android:fillAlpha="0.24"
+        android:pathData="M44.0,46.6 L64.0,46.6 L64.0,78.8 C60.5,79.3 57.2,79.6 54.0,79.6 C50.8,79.6 47.5,79.3 44.0,78.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="64.0"
+                android:endY="63.0"
+                android:startX="44.0"
+                android:startY="63.0"
+                android:type="linear">
+                <item
+                    android:color="#00A3E635"
+                    android:offset="0.0" />
+                <item
+                    android:color="#A3E635"
+                    android:offset="0.5" />
+                <item
+                    android:color="#00A3E635"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp subtle edge bevel on padlock body -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34.0,49.8 A3.2,3.2 0 0,1 37.2,46.6 L70.8,46.6 A3.2,3.2 0 0,1 74.0,49.8 L74.0,74.2 C74.0,77.0 64.5,79.6 54.0,79.6 C43.5,79.6 34.0,77.0 34.0,74.2 Z"
+        android:strokeAlpha="0.35"
+        android:strokeColor="#3B8714"
+        android:strokeWidth="0.7" />
+
+    <!-- Soft light outline framing the prominent black 'T' -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M44.5,52.8 L63.5,52.8 A0.8,0.8 0 0,1 64.3,53.6 L64.3,57.4 A0.8,0.8 0 0,1 63.5,58.2 L57.1,58.2 L57.1,72.4 A0.8,0.8 0 0,1 56.3,73.2 L51.7,73.2 A0.8,0.8 0 0,1 50.9,72.4 L50.9,58.2 L44.5,58.2 A0.8,0.8 0 0,1 43.7,57.4 L43.7,53.6 A0.8,0.8 0 0,1 44.5,52.8 Z"
+        android:strokeAlpha="0.58"
+        android:strokeColor="#ECFCCB"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.2" />
+
+    <!-- Prominent Black 'T' in center -->
+    <path
+        android:pathData="M44.5,52.8 L63.5,52.8 A0.8,0.8 0 0,1 64.3,53.6 L64.3,57.4 A0.8,0.8 0 0,1 63.5,58.2 L57.1,58.2 L57.1,72.4 A0.8,0.8 0 0,1 56.3,73.2 L51.7,73.2 A0.8,0.8 0 0,1 50.9,72.4 L50.9,58.2 L44.5,58.2 A0.8,0.8 0 0,1 43.7,57.4 L43.7,53.6 A0.8,0.8 0 0,1 44.5,52.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54.0"
+                android:endY="73.2"
+                android:startX="54.0"
+                android:startY="52.8"
+                android:type="linear">
+                <item
+                    android:color="#1A1D20"
+                    android:offset="0.0" />
+                <item
+                    android:color="#070809"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

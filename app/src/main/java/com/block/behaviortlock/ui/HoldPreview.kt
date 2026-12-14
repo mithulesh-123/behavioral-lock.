@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.block.behaviortlock.SecurityPreset
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -69,10 +70,10 @@ fun HoldPreview(
     )
     val sway = sin(phase * PI).toFloat() * wobbleDeg.coerceIn(0f, 12f) * 0.5f
 
-    val body = MaterialTheme.colorScheme.primary
-    val edge = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-    val screen = Color(0xFF0B1220)
-    val dot = MaterialTheme.colorScheme.secondary
+    val body = GeminiColors.PrimaryBlue
+    val edge = GeminiColors.SkyBlue
+    val screen = GeminiColors.TextPrimary
+    val dot = GeminiColors.Periwinkle
 
     Canvas(modifier.size(PREVIEW_SIZE.dp)) {
         val w = size.width
@@ -158,15 +159,16 @@ fun HoldPreviewRow(
     pitchDeg: Float?,
     rollDeg: Float?,
     wobbleDeg: Float?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    preset: SecurityPreset = SecurityPreset.STANDARD
 ) {
     val enrolled = pitchDeg != null && rollDeg != null && wobbleDeg != null
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (enrolled) {
-            HoldPreview(pitchDeg!!, rollDeg!!, wobbleDeg!!)
+        if (pitchDeg != null && rollDeg != null && wobbleDeg != null) {
+            HoldPreview(pitchDeg, rollDeg, wobbleDeg)
         } else {
             HoldPreview(pitchDeg = 0f, rollDeg = 0f, wobbleDeg = 1f)
         }
@@ -174,21 +176,21 @@ fun HoldPreviewRow(
         Spacer(Modifier.width(14.dp))
 
         Column {
-            if (enrolled) {
+            if (pitchDeg != null && rollDeg != null && wobbleDeg != null) {
                 Text(
                     "Hold it like this",
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Tilt ${fmt1(pitchDeg!!)}° pitch, ${fmt1(rollDeg!!)}° roll.\n" +
-                        "Checked within 20° when unlocking.",
+                    "Tilt ${fmt1(pitchDeg)}° pitch, ${fmt1(rollDeg)}° roll.\n" +
+                        "Checked within ±${preset.holdAngleToleranceDeg}° when unlocking.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (wobbleDeg!! > 4f) "Recorded hold was shaky — try to keep it steadier."
+                    if (wobbleDeg > 4f) "Recorded hold was shaky — try to keep it steadier."
                     else "Recorded hold was steady.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

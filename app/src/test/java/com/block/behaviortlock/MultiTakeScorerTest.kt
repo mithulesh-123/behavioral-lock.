@@ -31,8 +31,13 @@ class MultiTakeScorerTest {
         }
         val motion = (0 until 40).map { i ->
             MotionPoint(
-                t = i * 20_000_000L, accelX = 0f, accelY = 0f, accelZ = 0f,
-                gyroX = 0f, gyroY = 0f, gyroZ = 0f,
+                t = i * 20_000_000L,
+                accelX = 0.22f * kotlin.math.sin(i * 0.7f),
+                accelY = 0.15f * kotlin.math.cos(i * 0.5f),
+                accelZ = 0f,
+                gyroX = 0.20f * kotlin.math.sin(i * 0.65f),
+                gyroY = 0.16f * kotlin.math.cos(i * 0.45f),
+                gyroZ = 0.14f * kotlin.math.sin(i * 0.85f),
                 pitch = pitch + wobble * kotlin.math.sin(i.toFloat()),
                 roll = -5f
             )

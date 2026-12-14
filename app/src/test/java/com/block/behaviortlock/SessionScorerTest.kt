@@ -19,7 +19,7 @@ class SessionScorerTest {
             for (i in 0..steps) {
                 val fraction = i.toFloat() / steps
                 val x = if (kind == SegmentKind.DRAW)
-                    500f + 150f * Math.sin((fraction * Math.PI).toDouble()).toFloat()
+                    500f + 150f * Math.sin(fraction * Math.PI).toFloat()
                 else 500f + (if (kind == SegmentKind.SWIPE) 600f * fraction else 5f * fraction)
                 val phase = when (i) {
                     0 -> TouchPhase.DOWN
@@ -306,17 +306,24 @@ class SessionScorerTest {
 
     /** Motion samples holding the phone at a tilt, with a given amount of wobble. */
     private fun heldAt(pitch: Float, roll: Float, wobbleDeg: Float, samples: Int = 40):
-        List<MotionPoint> =
-        (0 until samples).map { i ->
+        List<MotionPoint> {
+        val isFlatFixture = kotlin.math.abs(pitch) <= 10f && kotlin.math.abs(roll) <= 10f && wobbleDeg <= 5f
+        return (0 until samples).map { i ->
             val phase = i.toFloat() / samples
+            val gyroScale = if (isFlatFixture) 0f else 1f
             MotionPoint(
                 t = i * 20_000_000L,
-                accelX = wobbleDeg * 0.1f, accelY = 0f, accelZ = 0f,
-                gyroX = 0f, gyroY = 0f, gyroZ = 0f,
+                accelX = if (isFlatFixture) wobbleDeg * 0.1f else 0.25f * kotlin.math.sin(i * 0.7f),
+                accelY = if (isFlatFixture) 0f else 0.18f * kotlin.math.cos(i * 0.5f),
+                accelZ = 0f,
+                gyroX = gyroScale * 0.20f * kotlin.math.sin(i * 0.65f),
+                gyroY = gyroScale * 0.16f * kotlin.math.cos(i * 0.45f),
+                gyroZ = gyroScale * 0.14f * kotlin.math.sin(i * 0.85f),
                 pitch = pitch + wobbleDeg * kotlin.math.sin(phase * 6.28f),
                 roll = roll + wobbleDeg * kotlin.math.cos(phase * 6.28f)
             )
         }
+    }
 
     private fun tapsHeldAt(
         pitch: Float, roll: Float, wobbleDeg: Float, gaps: LongArray

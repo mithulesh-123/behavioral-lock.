@@ -1,45 +1,48 @@
 package com.block.behaviortlock.ui
 
+import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.block.behaviortlock.AdminReceiver
 import com.block.behaviortlock.LockOverlay
+import com.block.behaviortlock.Recorder
 
 // ---------------------------------------------------------------------------
-// DeviceStatus.kt — one screen that answers "why is the lock not working?".
-//
-// Every permission the app needs is listed with its current state and a button
-// to fix it. This exists because the lock silently refusing to appear (because
-// the overlay permission was missing) was the single most confusing failure.
-// Now the user can always see WHY, and fix it in two taps.
+// DeviceStatus.kt — permissions & sensor availability styled in the Gemini
+// light-mode aurora design language.
 // ---------------------------------------------------------------------------
 
 /** One permission/status row and its state. */
@@ -54,11 +57,10 @@ data class StatusItem(
 )
 
 @Composable
-fun DeviceStatusContent(recorder: com.block.behaviortlock.Recorder) {
+fun DeviceStatusContent(recorder: Recorder) {
     val context = LocalContext.current
 
     val adminActive = AdminReceiver.isAdminActive(context)
-    val deviceOwner = AdminReceiver.isDeviceOwner(context)
     val overlay = LockOverlay.canDraw(context)
 
     val batterySaverIgnored = run {
@@ -66,11 +68,14 @@ fun DeviceStatusContent(recorder: com.block.behaviortlock.Recorder) {
         pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    // Does the phone have its own PIN/pattern set? Without one the user has no
-    // fallback at all, which matters a lot.
     val keyguardSecure = run {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         km.isDeviceSecure
+    }
+
+    val notificationsEnabled = run {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.areNotificationsEnabled()
     }
 
     val items = listOf(
@@ -109,18 +114,8 @@ fun DeviceStatusContent(recorder: com.block.behaviortlock.Recorder) {
             }
         ),
         StatusItem(
-            title = "Device owner (strong mode)",
-            explanation = "Disables the system lock so the app becomes the only " +
-                "lock. Needs a factory-reset phone and one USB command.",
-            granted = deviceOwner,
-            required = false,
-            optional = if (deviceOwner) "Strong mode available"
-            else "See README to enable"
-        ),
-        StatusItem(
             title = "Phone PIN or pattern set",
-            explanation = "Your normal phone unlock is the safety fallback. " +
-                "Strongly recommended.",
+            explanation = "Your normal phone unlock is the safety fallback. Strongly recommended.",
             granted = keyguardSecure,
             required = false,
             optional = if (keyguardSecure) null else "No fallback if you get locked out",
@@ -131,8 +126,8 @@ fun DeviceStatusContent(recorder: com.block.behaviortlock.Recorder) {
         ),
         StatusItem(
             title = "Ignore battery optimisation",
-            explanation = "Stops the system killing the lock service in the " +
-                "background, which is common on Xiaomi phones.",
+            explanation = "Stops the system killing the lock service in the background " +
+                "(essential on MIUI/HyperOS and OneUI).",
             granted = batterySaverIgnored,
             required = false,
             fixLabel = "Allow",
@@ -140,37 +135,52 @@ fun DeviceStatusContent(recorder: com.block.behaviortlock.Recorder) {
                 val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                 try { context.startActivity(intent) } catch (_: Throwable) { }
             }
+        ),
+        StatusItem(
+            title = "Foreground service notifications",
+            explanation = "Keeps the lock service visible and protected on Android 12–16.",
+            granted = notificationsEnabled,
+            required = false,
+            fixLabel = "Enable",
+            fix = {
+                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    }
+                } else {
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                }
+                try { context.startActivity(intent) } catch (_: Throwable) { }
+            }
         )
     )
 
     LazyColumn(
-        Modifier.fillMaxWidth(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 116.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             SectionCard(
                 title = "Device status",
-                subtitle = items.count { it.granted }.toString() +
-                    " of ${items.size} ready"
+                subtitle = "${items.count { it.granted }} of ${items.size} ready"
             ) {
                 Text(
                     "Every item the lock needs is listed here. Fix anything marked " +
-                        "in red — that is almost always why the lock did not appear.",
+                        "in red so the lock can run reliably.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = GeminiColors.TextSecondary
                 )
             }
         }
 
         items(items.size) { index ->
-            val item = items[index]
-            StatusCard(item)
+            StatusCard(items[index])
         }
 
         item {
             SectionCard(title = "Sensors on this phone") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SensorLine("Accelerometer", recorder.hasAccelerometer)
                     SensorLine("Gyroscope", recorder.hasGyroscope)
                     SensorLine("Gravity", recorder.hasGravity)
@@ -184,22 +194,32 @@ fun DeviceStatusContent(recorder: com.block.behaviortlock.Recorder) {
 
 @Composable
 private fun StatusCard(item: StatusItem) {
-    val color =
-        if (item.granted) MaterialTheme.colorScheme.primary
-        else if (item.required) MaterialTheme.colorScheme.error
-        else MaterialTheme.colorScheme.onSurfaceVariant
+    val color = when {
+        item.granted -> GeminiColors.Success
+        item.required -> GeminiColors.ErrorRed
+        else -> GeminiColors.TextSecondary
+    }
 
     SectionCard(title = item.title) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (item.granted) Icons.Default.CheckCircle
-                    else Icons.Default.Warning,
-                    contentDescription = if (item.granted) "Granted" else "Not granted",
-                    tint = color
-                )
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(GeminiColors.SurfacePill),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (item.granted) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
+                        contentDescription = if (item.granted) "Granted" else "Not granted",
+                        tint = color,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    if (item.granted) "  Ready" else "  ${item.optional ?: "Not set up"}",
+                    if (item.granted) "Ready" else (item.optional ?: "Not set up"),
                     style = MaterialTheme.typography.titleMedium,
                     color = color
                 )
@@ -207,17 +227,17 @@ private fun StatusCard(item: StatusItem) {
             Text(
                 item.explanation,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp)
+                color = GeminiColors.TextSecondary,
+                modifier = Modifier.padding(top = 8.dp)
             )
             if (!item.granted && item.fix != null) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
+                Spacer(Modifier.height(12.dp))
+                FloatingPillButton(
+                    label = item.fixLabel,
+                    containerColor = GeminiColors.CanvasWhite,
                     onClick = { item.fix.invoke() },
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(item.fixLabel)
-                }
+                )
             }
         }
     }
@@ -227,14 +247,13 @@ private fun StatusCard(item: StatusItem) {
 private fun SensorLine(name: String, available: Boolean) {
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(name, style = MaterialTheme.typography.bodyLarge)
-        Text(
-            if (available) "available" else "not available",
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (available) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant
+        Text(name, style = MaterialTheme.typography.bodyLarge, color = GeminiColors.TextPrimary)
+        StatusPill(
+            text = if (available) "available" else "not available",
+            color = if (available) GeminiColors.PrimaryBlue else GeminiColors.TextSecondary
         )
     }
 }

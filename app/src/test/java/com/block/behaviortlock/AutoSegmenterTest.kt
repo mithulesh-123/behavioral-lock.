@@ -23,7 +23,7 @@ class AutoSegmenterTest {
         for (i in 0..steps) {
             val fraction = i.toFloat() / steps
             val t = startNs + i * 16_000_000L
-            val x = if (curved) 500f + 200f * Math.sin((fraction * Math.PI).toDouble()).toFloat()
+            val x = if (curved) 500f + 200f * Math.sin(fraction * Math.PI).toFloat()
                     else 500f + travelPx * fraction
             val y = 1000f + (if (curved) 200f * fraction else 0f)
             val phase = when (i) {
@@ -120,5 +120,24 @@ class AutoSegmenterTest {
         assertEquals(SegmentKind.TAP, session.events[1].kind)
         assertEquals(SegmentKind.DRAW, session.events[2].kind)
         assertEquals(SegmentKind.SWIPE, session.events[3].kind)
+    }
+
+    @Test
+    fun `rapid successive taps with zero or near-zero inter-tap pause register immediately`() {
+        assertEquals(0f, AutoSegmenter.MIN_INTER_TAP_PAUSE_MS, 0.0001f)
+        // Tap 1: 0ms..16ms, Tap 2: 20ms..36ms (4ms gap), Tap 3: 36ms..52ms (0ms gap)
+        val rapidTaps = listOf(
+            TouchPoint(0L, 420f, 900f, 1, 0.5f, TouchPhase.DOWN),
+            TouchPoint(16_000_000L, 422f, 901f, 1, 0.5f, TouchPhase.UP),
+            TouchPoint(20_000_000L, 425f, 902f, 1, 0.5f, TouchPhase.DOWN),
+            TouchPoint(36_000_000L, 426f, 903f, 1, 0.5f, TouchPhase.UP),
+            TouchPoint(36_000_000L, 430f, 904f, 1, 0.5f, TouchPhase.DOWN),
+            TouchPoint(52_000_000L, 431f, 905f, 1, 0.5f, TouchPhase.UP)
+        )
+        val session = AutoSegmenter.segment(Trace(SegmentKind.DRAW, rapidTaps, emptyList()))
+        assertEquals(3, session.events.size)
+        assertTrue(session.events.all { it.kind == SegmentKind.TAP })
+        assertEquals(4f, session.events[1].gapBeforeMs, 0.01f)
+        assertEquals(0f, session.events[2].gapBeforeMs, 0.01f)
     }
 }

@@ -32,8 +32,11 @@ data class DetectedEvent(
     val gapBeforeMs: Float
 ) {
     val durationMs: Float
-        get() = if (touches.isEmpty()) 0f
-        else (touches.last().t - touches.first().t) / 1_000_000f
+        get() = when {
+            touches.size >= 2 -> ((touches.last().t - touches.first().t).coerceAtLeast(0L)) / 1_000_000f
+            motion.size >= 2 -> ((motion.last().t - motion.first().t).coerceAtLeast(0L)) / 1_000_000f
+            else -> 0f
+        }
 
     /** Total distance the finger travelled, in pixels. */
     val pathLength: Float
@@ -129,8 +132,57 @@ object AutoSegmenter {
     // Acceleration below this (m/s^2) is treated as zero when counting
     // reversals, so sensor jitter is not mistaken for a direction change.
     private const val SHAKE_DEADZONE = 0.5f
+    // Zero minimum pause between consecutive taps so rapid taps register immediately.
+    const val MIN_INTER_TAP_PAUSE_MS = 0f
     // A gap longer than this is ignored when scoring rhythm (someone paused).
     private const val GAP_MAX_MS = 4000f
+    // Touch-conditioned inertial window around each contact: [t_start - 50ms, t_end + 150ms].
+    private const val INERTIAL_PRE_NS = 50_000_000L
+    private const val INERTIAL_POST_NS = 150_000_000L
+    /** Post-ACTION_UP idle pause (ms) before auto-verifying multi-stroke lock attempts. */
+    const val IDLE_SETTLE_AFTER_UP_MS = 750L
+
+    /** True when [session] contains enough touch/stroke richness to act as an enrolled lock key. */
+    fun isUsableSession(
+        session: DetectedSession,
+        stringMode: Boolean,
+        rawTouchCount: Int
+    ): Boolean {
+        if (stringMode) return rawTouchCount > 20
+        if (session.events.size >= 2) return true
+        val single = session.events.firstOrNull() ?: return false
+        return (single.kind == SegmentKind.DRAW || single.kind == SegmentKind.STRING) &&
+            single.pathLength >= 120f &&
+            single.touches.size >= 12
+    }
+
+    /**
+     * Evaluates whether automatic lock verification should trigger now.
+     * Keeps multi-stroke signatures alive while any finger is down or within
+     * [IDLE_SETTLE_AFTER_UP_MS] (750ms) of the latest `ACTION_UP`.
+     */
+    fun shouldTriggerAutoVerify(
+        enrolled: DetectedSession,
+        detected: List<DetectedEvent>,
+        isPointerDown: Boolean,
+        lastActionUpElapsedMs: Long,
+        nowElapsedMs: Long,
+        settleAtElapsedMs: Long
+    ): Boolean {
+        if (enrolled.isEmpty || detected.isEmpty() || isPointerDown) return false
+        if (SessionScorer.isSignatureRoutine(enrolled)) {
+            return lastActionUpElapsedMs > 0L &&
+                (nowElapsedMs - lastActionUpElapsedMs) >= IDLE_SETTLE_AFTER_UP_MS
+        }
+        if (detected.size < enrolled.events.size) return false
+        val endsWithMotionOnly = detected.lastOrNull()?.kind == SegmentKind.SHAKE ||
+            enrolled.events.lastOrNull()?.kind == SegmentKind.SHAKE
+        return if (!endsWithMotionOnly && lastActionUpElapsedMs > 0L) {
+            (nowElapsedMs - lastActionUpElapsedMs) >= IDLE_SETTLE_AFTER_UP_MS
+        } else {
+            settleAtElapsedMs > 0L && nowElapsedMs >= settleAtElapsedMs
+        }
+    }
 
     /**
      * Split a recorded session into detected events.
@@ -162,10 +214,11 @@ object AutoSegmenter {
         for (contact in contacts) {
             val kind = classify(contact)
             val gapMs = (contact.first().t - previousEndNs) / 1_000_000f
-            // Pull the motion samples that happened during this contact, so a
-            // HOLD or DRAW can still be judged on how the phone was moving.
-            val motion = motionDuring(trace.motion, contact.first().t, contact.last().t)
-            events += DetectedEvent(kind, contact, motion, gapMs.coerceIn(0f, GAP_MAX_MS))
+            // Slice touch-conditioned inertial window [t_i - 50ms, t_i + 150ms].
+            val winStart = (contact.first().t - INERTIAL_PRE_NS).coerceAtLeast(0L)
+            val winEnd = contact.last().t + INERTIAL_POST_NS
+            val motion = motionDuring(trace.motion, winStart, winEnd)
+            events += DetectedEvent(kind, contact, motion, gapMs.coerceIn(MIN_INTER_TAP_PAUSE_MS, GAP_MAX_MS))
             previousEndNs = contact.last().t
         }
 
@@ -180,7 +233,7 @@ object AutoSegmenter {
             var prevEnd = events.firstOrNull()?.let { startNsOf(it) } ?: 0L
             val reTimed = events.map { event ->
                 val start = startNsOf(event)
-                val gap = ((start - prevEnd) / 1_000_000f).coerceIn(0f, GAP_MAX_MS)
+                val gap = ((start - prevEnd) / 1_000_000f).coerceIn(MIN_INTER_TAP_PAUSE_MS, GAP_MAX_MS)
                 prevEnd = startNsOf(event) + durationNsOf(event)
                 DetectedEvent(event.kind, event.touches, event.motion, gap)
             }
@@ -367,11 +420,12 @@ object AutoSegmenter {
         for (i in 1 until contact.size) {
             val dx = contact[i].x - contact[i - 1].x
             val dy = contact[i].y - contact[i - 1].y
+            if (!dx.isFinite() || !dy.isFinite()) continue
             travel += sqrt(dx * dx + dy * dy)
         }
         val spanX = contact.last().x - contact.first().x
         val spanY = contact.last().y - contact.first().y
-        val span = sqrt(spanX * spanX + spanY * spanY)
+        val span = if (spanX.isFinite() && spanY.isFinite()) sqrt(spanX * spanX + spanY * spanY) else 0f
 
         // Ended up near where it started, and quick -> a tap.
         if (durationMs <= TAP_MAX_MS && span <= TAP_MAX_SPAN_PX) {

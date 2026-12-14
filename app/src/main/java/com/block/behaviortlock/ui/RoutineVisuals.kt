@@ -1,115 +1,252 @@
 package com.block.behaviortlock.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.Swipe
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material.icons.filled.Timeline
-import androidx.compose.material3.Icon
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.PanTool
+import androidx.compose.material.icons.outlined.Swipe
+import androidx.compose.material.icons.outlined.Timeline
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.block.behaviortlock.DetectedEvent
+import com.block.behaviortlock.PressureFusion
 import com.block.behaviortlock.SegmentKind
+import com.block.behaviortlock.ui.theme.TapMotionColors
+import java.text.NumberFormat
+import java.util.Locale
 
 // ---------------------------------------------------------------------------
-// RoutineVisuals.kt — icons and a timeline for the detected actions.
-//
-// Instead of reading "Draw, Tap, Tap" as plain text, the app shows a row of
-// icons and a timeline strip showing WHEN each action happened and how long the
-// pause before it was. The gaps are the strongest signal the scorer uses, so
-// showing them makes the whole idea visible instead of hidden.
+// RoutineVisuals.kt — minimalist 1.5dp stroke icons, dwell/gap metric rows,
+// and timeline visualisations for detected routine actions.
 // ---------------------------------------------------------------------------
 
-/** The icon that represents each kind of action. */
+/** Format milliseconds with thousands separator, e.g. `1,420ms`. */
+fun formatMs(ms: Float): String {
+    val rounded = ms.toInt().coerceAtLeast(0)
+    return "${NumberFormat.getIntegerInstance(Locale.US).format(rounded)}ms"
+}
+
+/** Format clear dwell and gap metrics, e.g. `Dwell: 95ms • Gap: 1,420ms`. */
+fun formatDwellGap(dwellMs: Float, gapMs: Float): String =
+    "Dwell: ${formatMs(dwellMs)} • Gap: ${formatMs(gapMs)}"
+
+/** Format dwell, gap, and optional effective pressure intensity for enrollment summary rows. */
+fun formatDwellGapPressure(dwellMs: Float, gapMs: Float, effectivePressure: Float): String {
+    val base = formatDwellGap(dwellMs, gapMs)
+    return if (effectivePressure.isFinite()) {
+        "$base • Pressure: ${PressureFusion.formatEffectivePressure(effectivePressure)}"
+    } else {
+        base
+    }
+}
+
+/** The outlined icon that represents each kind of action. */
 fun SegmentKind.icon(): ImageVector = when (this) {
-    SegmentKind.TAP -> Icons.Default.TouchApp
-    SegmentKind.HOLD -> Icons.Default.PanTool
-    SegmentKind.SWIPE -> Icons.Default.Swipe
-    SegmentKind.DRAW -> Icons.Default.Brush
-    SegmentKind.SHAKE -> Icons.Default.Vibration
-    SegmentKind.STRING -> Icons.Default.Timeline
+    SegmentKind.TAP -> Icons.Outlined.TouchApp
+    SegmentKind.HOLD -> Icons.Outlined.PanTool
+    SegmentKind.SWIPE -> Icons.Outlined.Swipe
+    SegmentKind.DRAW -> Icons.Outlined.Brush
+    SegmentKind.SHAKE -> Icons.Outlined.Vibration
+    SegmentKind.STRING -> Icons.Outlined.Timeline
 }
 
-/** The colour used for each kind of action. */
+/** The accent colour used for each kind of action on the timeline. */
 fun SegmentKind.tint(): Color = when (this) {
-    SegmentKind.TAP -> Color(0xFF38BDF8)
-    SegmentKind.HOLD -> Color(0xFFA78BFA)
-    SegmentKind.SWIPE -> Color(0xFF34D399)
-    SegmentKind.DRAW -> Color(0xFFFBBF24)
-    SegmentKind.SHAKE -> Color(0xFFFB7185)
-    SegmentKind.STRING -> Color(0xFFC084FC)
+    SegmentKind.TAP -> TapMotionColors.VerityCobalt
+    SegmentKind.HOLD -> TapMotionColors.KineticViolet
+    SegmentKind.SWIPE -> TapMotionColors.BiometricEmerald
+    SegmentKind.DRAW -> TapMotionColors.KineticAmber
+    SegmentKind.SHAKE -> TapMotionColors.AlertCrimson
+    SegmentKind.STRING -> TapMotionColors.PulseCyan
 }
 
-/** A single icon badge for one action. */
+/**
+ * Minimalist `1.5dp` stroke icon rendered in `#1F1F1F` (or muted when dimmed)
+ * for clean Gemini-style list rows and icon badges.
+ */
+@Composable
+fun MinimalActionStrokeIcon(
+    kind: SegmentKind,
+    modifier: Modifier = Modifier,
+    tint: Color = GeminiColors.TextPrimary,
+    size: Dp = 18.dp
+) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(
+            width = 1.5.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+        )
+        when (kind) {
+            SegmentKind.TAP -> {
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.34f,
+                    center = Offset(w * 0.5f, h * 0.5f),
+                    style = stroke
+                )
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.11f,
+                    center = Offset(w * 0.5f, h * 0.5f)
+                )
+            }
+
+            SegmentKind.HOLD -> {
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.38f,
+                    center = Offset(w * 0.5f, h * 0.5f),
+                    style = stroke
+                )
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.18f,
+                    center = Offset(w * 0.5f, h * 0.5f),
+                    style = stroke
+                )
+            }
+
+            SegmentKind.SWIPE -> {
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.16f, h * 0.5f),
+                    end = Offset(w * 0.84f, h * 0.5f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round
+                )
+                val head = Path().apply {
+                    moveTo(w * 0.58f, h * 0.26f)
+                    lineTo(w * 0.84f, h * 0.5f)
+                    lineTo(w * 0.58f, h * 0.74f)
+                }
+                drawPath(head, tint, style = stroke)
+            }
+
+            SegmentKind.DRAW -> {
+                val wave = Path().apply {
+                    moveTo(w * 0.14f, h * 0.66f)
+                    cubicTo(
+                        w * 0.34f, h * 0.14f,
+                        w * 0.58f, h * 0.86f,
+                        w * 0.86f, h * 0.34f
+                    )
+                }
+                drawPath(wave, tint, style = stroke)
+            }
+
+            SegmentKind.SHAKE -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.34f, h * 0.16f),
+                    size = Size(w * 0.32f, h * 0.68f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = stroke
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.16f, h * 0.34f),
+                    end = Offset(w * 0.16f, h * 0.66f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.84f, h * 0.34f),
+                    end = Offset(w * 0.84f, h * 0.66f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            SegmentKind.STRING -> {
+                val path = Path().apply {
+                    moveTo(w * 0.14f, h * 0.72f)
+                    lineTo(w * 0.42f, h * 0.28f)
+                    lineTo(w * 0.64f, h * 0.66f)
+                    lineTo(w * 0.86f, h * 0.26f)
+                }
+                drawPath(path, tint, style = stroke)
+            }
+        }
+    }
+}
+
+/** A single minimalist circular icon badge for one action. */
 @Composable
 fun SegmentIconBadge(
     kind: SegmentKind,
-    size: Dp = 34.dp,
+    size: Dp = 36.dp,
     modifier: Modifier = Modifier,
     dimmed: Boolean = false
 ) {
-    val tint = if (dimmed) kind.tint().copy(alpha = 0.35f) else kind.tint()
+    val tint = if (dimmed) GeminiColors.TextSecondary.copy(alpha = 0.4f) else GeminiColors.TextPrimary
     Box(
         modifier
             .size(size)
-            .clip(RoundedCornerShape(size / 3))
-            .background(kind.tint().copy(alpha = if (dimmed) 0.08f else 0.18f)),
+            .clip(CircleShape)
+            .background(GeminiColors.SurfacePill),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            kind.icon(),
-            contentDescription = kind.label,
+        MinimalActionStrokeIcon(
+            kind = kind,
             tint = tint,
-            modifier = Modifier.size(size * 0.55f)
+            size = size * 0.52f
         )
     }
 }
 
-/** A horizontal row of icons — one per action, in order. */
+/** A horizontal row of minimalist circular icon badges — one per action, in order. */
 @Composable
 fun SegmentIconRow(
     events: List<DetectedEvent>,
     modifier: Modifier = Modifier,
-    iconSize: Dp = 34.dp
+    iconSize: Dp = 36.dp
 ) {
     if (events.isEmpty()) return
-    // Scrollable, so a long routine never overflows the card or gets clipped
-    // mid-row. A routine can legitimately hold a dozen or more actions.
     Row(
         modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         events.forEach { event ->
@@ -119,20 +256,63 @@ fun SegmentIconRow(
 }
 
 /**
- * A timeline strip of the routine.
- *
- * Each action is drawn as a coloured block positioned by when it happened, so
- * a long pause is visibly longer than a short one. This makes the rhythm — the
- * signal the lock actually depends on — something the user can see and correct.
+ * Clean borderless list of detected actions with `#F0F4F9` circular badges,
+ * `1.5dp` stroke `#1F1F1F` icons, and clear dwell/gap millisecond metrics.
  */
+@Composable
+fun RoutineMetricsList(
+    events: List<DetectedEvent>,
+    modifier: Modifier = Modifier
+) {
+    val liveRawPressure = remember(events) {
+        PressureFusion.hasDynamicRawPressure(events.flatMap { it.touches })
+    }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        events.forEachIndexed { index, event ->
+            val effectivePressure = remember(event, liveRawPressure) {
+                if (event.kind == SegmentKind.SHAKE) Float.NaN
+                else PressureFusion.effectivePressure(event.shape, liveRawPressure)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SegmentIconBadge(event.kind, size = 38.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "${index + 1}. ${event.label}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = GeminiColors.TextPrimary
+                    )
+                    Text(
+                        text = formatDwellGapPressure(
+                            dwellMs = event.durationMs,
+                            gapMs = event.gapBeforeMs,
+                            effectivePressure = effectivePressure
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = GeminiColors.TextSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A timeline strip of the routine showing relative action durations and pauses.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RoutineTimeline(
     events: List<DetectedEvent>,
     modifier: Modifier = Modifier
 ) {
     if (events.isEmpty()) return
-
-    // Total length of the routine, including the gaps between actions.
     val total = remember_total(events)
     if (total <= 0f) return
 
@@ -140,44 +320,39 @@ fun RoutineTimeline(
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(34.dp)
+                .height(28.dp)
         ) {
             events.forEachIndexed { index, event ->
                 val gapFraction = (event.gapBeforeMs / total).coerceIn(0f, 1f)
                 val actionFraction = (event.durationMs / total).coerceAtLeast(0.02f)
 
-                // Gap block — the pause before this action.
                 if (index > 0 && gapFraction > 0.01f) {
                     Box(
                         Modifier
                             .weight(gapFraction)
                             .fillMaxHeight()
                             .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clip(CircleShape)
+                            .background(GeminiColors.SurfacePill)
                     )
                 }
 
-                // Action block.
                 Box(
                     Modifier
                         .weight(actionFraction)
                         .fillMaxHeight()
                         .padding(vertical = 4.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(event.kind.tint().copy(alpha = 0.75f))
+                        .clip(CircleShape)
+                        .background(event.kind.tint().copy(alpha = 0.80f))
                 )
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Legend under the strip.
-        // FlowRow so long legends wrap onto the next line instead of each
-        // label being squeezed into an unreadable column.
         FlowRow(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             events.forEach { event ->
@@ -189,10 +364,10 @@ fun RoutineTimeline(
                             .background(event.kind.tint())
                     )
                     Text(
-                        " ${event.label} · ${event.gapBeforeMs.toInt()}ms",
+                        " ${event.label} · ${formatMs(event.gapBeforeMs)}",
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = GeminiColors.TextSecondary
                     )
                 }
             }
@@ -200,8 +375,6 @@ fun RoutineTimeline(
     }
 }
 
-
-/** Total duration of the routine including gaps. */
 private fun remember_total(events: List<DetectedEvent>): Float {
     val gaps = events.drop(1).sumOf { it.gapBeforeMs.toDouble() }.toFloat()
     val actions = events.sumOf { it.durationMs.toDouble() }.toFloat()

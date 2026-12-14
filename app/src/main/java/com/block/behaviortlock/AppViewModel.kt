@@ -1,19 +1,52 @@
 package com.block.behaviortlock
 
 import android.app.Application
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------
-// AppViewModel.kt — holds the app's state: the one enrolled recording, whether
-// the lock is on, and the result of the most recent unlock attempt.
-//
-// The model is deliberately simple now: instead of a list of named segments,
-// there is ONE enrolled session that the user recorded in a single go. The app
-// works out what was in it automatically.
+// AppViewModel.kt — holds the app's state: enrolled behavioral template,
+// reactive DataStore StateFlow lock control, unlock logs, and scoring.
 // ---------------------------------------------------------------------------
+
+/** Reactive UI model driving the Home / Main Dashboard with zero flicker. */
+data class DashboardUiState(
+    val lockEnabled: Boolean = false,
+    val routineUsable: Boolean = false,
+    val routineProblem: String? = null,
+    val enrolled: Boolean = false,
+    val takeCount: Int = 0,
+    val maxTakes: Int = AppViewModel.MAX_TAKES,
+    val actionSummary: String = "",
+    val avgDwellMs: Float = 0f,
+    val avgGapMs: Float = 0f,
+    val postureLabel: String = "Flat Surface • Tilt Disabled",
+    val hasEnrolledHold: Boolean = false,
+    val securityPreset: SecurityPreset = SecurityPreset.STANDARD,
+    val selectedPreset: SecurityPreset = SecurityPreset.STANDARD,
+    val usbDebuggingActive: Boolean = false,
+    val elevatedByUsbDebugging: Boolean = false,
+    val enrolledEvents: List<DetectedEvent> = emptyList(),
+    val recentLogsCount: Int = 0
+)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -29,8 +62,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var lockEnabled by mutableStateOf(profile.lockEnabled)
         private set
-    var strongMode by mutableStateOf(profile.strongMode)
-        private set
     var setupDone by mutableStateOf(profile.setupDone)
         private set
     var securityLevel by mutableStateOf(profile.securityLevel)
@@ -41,118 +72,281 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var stringMode by mutableStateOf(profile.stringMode)
         private set
+    var hasFallbackPin by mutableStateOf(profile.hasFallbackPin)
+        private set
 
-    /** The most recent unlock attempt, shown on the lock screen. */
+    /** The most recent unlock attempt, shown on the test/lock screen. */
     var lastResult by mutableStateOf<SessionResult?>(null)
         private set
 
-    /** The detected actions inside the enrolled routine, for the summary card. */
-    val enrolledEvents: List<DetectedEvent>
-        get() = enrolledTrace?.let { AutoSegmenter.segment(it).events } ?: emptyList()
+    private var cachedEventsTrace: Trace? = null
+    private var cachedEventsStringMode: Boolean = false
+    private var cachedEventsList: List<DetectedEvent> = emptyList()
 
-    /**
-     * How many recordings the user has made. Three is recommended: it is the
-     * first point where the app can see their actual range rather than one
-     * arbitrary sample, and where a single odd take can be ignored.
-     */
+    /** The detected actions inside the enrolled routine, cached across recompositions. */
+    val enrolledEvents: List<DetectedEvent>
+        get() {
+            val trace = enrolledTrace ?: return emptyList()
+            if (trace === cachedEventsTrace && stringMode == cachedEventsStringMode) {
+                return cachedEventsList
+            }
+            val computed = AutoSegmenter.segment(trace, stringMode).events
+            cachedEventsTrace = trace
+            cachedEventsStringMode = stringMode
+            cachedEventsList = computed
+            return computed
+        }
+
+    private val persistExecutor = Executors.newSingleThreadExecutor()
+    private val pendingPersistCount = AtomicInteger(0)
+
+    /** How many recordings the user has made. */
     val takeCount: Int get() = totalTakes()
 
-    companion object {
-        /**
-         * Exactly three recordings, no more and no fewer.
-         *
-         * Three is the first point at which the app can see the user's actual
-         * range rather than one arbitrary sample, and where a single odd take
-         * can be ignored. More than three widens what the lock accepts without
-         * adding meaningful reliability — and widening the acceptance envelope
-         * is a real security cost, so it should not be offered casually.
-         */
-        const val MAX_TAKES = 3
+    private val profileSnapshotFlow = MutableStateFlow(profile)
+    private val usbDebuggingFlow = MutableStateFlow(ThreatContext.isUsbDebuggingEnabled(app))
+    private val adbObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            refreshThreatContext()
+        }
+    }
 
-        /** The enrolment flow always collects exactly this many. */
+    /** Persisted DataStore lock state backed by StateFlow so UI state never resets or flickers. */
+    val lockEnabledFlow: StateFlow<Boolean> = DashboardPreferences
+        .lockEnabledFlow(app, defaultValue = profile.lockEnabled)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = profile.lockEnabled
+        )
+
+    /** Persisted recent unlock & test verification history backed by DataStore StateFlow. */
+    val unlockLogs: StateFlow<List<UnlockLogEntry>> = DashboardPreferences
+        .unlockLogsFlow(app)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    /** Combined reactive Dashboard state for zero-flicker rendering. */
+    val dashboardState: StateFlow<DashboardUiState> = combine(
+        lockEnabledFlow,
+        profileSnapshotFlow,
+        unlockLogs,
+        usbDebuggingFlow
+    ) { dsLockEnabled, currentProfile, logs, usbActive ->
+        buildDashboardState(
+            lockEnabled = dsLockEnabled && currentProfile.isRoutineUsable(),
+            currentProfile = currentProfile,
+            logsCount = logs.size,
+            usbDebuggingActive = usbActive
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = buildDashboardState(
+            lockEnabled = profile.lockEnabled && profile.isRoutineUsable(),
+            currentProfile = profile,
+            logsCount = 0,
+            usbDebuggingActive = usbDebuggingFlow.value
+        )
+    )
+
+    init {
+        runCatching {
+            app.contentResolver.registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.ADB_ENABLED),
+                false,
+                adbObserver
+            )
+        }
+        viewModelScope.launch {
+            DashboardPreferences.seedLockEnabledIfUnset(getApplication(), profile.lockEnabled)
+            lockEnabledFlow.collect { dsEnabled ->
+                val effective = dsEnabled && profile.isRoutineUsable()
+                if (lockEnabled != effective) {
+                    lockEnabled = effective
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        runCatching {
+            getApplication<Application>().contentResolver.unregisterContentObserver(adbObserver)
+        }
+        persistExecutor.shutdown()
+        super.onCleared()
+    }
+
+    fun refreshThreatContext() {
+        usbDebuggingFlow.value = ThreatContext.isUsbDebuggingEnabled(getApplication())
+    }
+
+    companion object {
+        const val MAX_TAKES = 3
         const val RECOMMENDED_TAKES = 3
     }
 
-    /**
-     * How the phone was held during enrolment, and whether that is usable.
-     *
-     * This is shown on the home screen because the alternative is a silent
-     * trap: a routine enrolled with the phone lying flat has no hold reference,
-     * so the "hold it the same way" factor quietly does nothing, and changing
-     * the angle at unlock time makes no difference at all. The user has no way
-     * to tell that from a broken feature, so the app says it outright.
-     */
     val enrolledGrip: GripInfo
-        get() {
-            val trace = enrolledTrace ?: return GripInfo.None
-            val grip = ShapeBuilder.build(Trace(SegmentKind.TAP, emptyList(), trace.motion))
-            return if (grip.hasGrip) {
-                GripInfo.Enrolled(grip.meanPitch, grip.meanRoll, grip.tiltJitterDeg)
-            } else {
-                GripInfo.None
-            }
-        }
+        get() = gripOf(enrolledTrace)
 
-    /** Where the hold factor currently stands. */
     sealed interface GripInfo {
-        /** Nothing usable was recorded — re-enrol while actually holding the phone. */
         data object None : GripInfo
-
-        /** A real hold reference exists and is being enforced. */
         data class Enrolled(val pitch: Float, val roll: Float, val jitter: Float) : GripInfo
     }
 
+    private fun gripOf(trace: Trace?): GripInfo {
+        val currentTrace = trace ?: return GripInfo.None
+        val grip = ShapeBuilder.build(Trace(SegmentKind.TAP, emptyList(), currentTrace.motion))
+        return if (grip.hasGrip) {
+            GripInfo.Enrolled(grip.meanPitch, grip.meanRoll, grip.tiltJitterDeg)
+        } else {
+            GripInfo.None
+        }
+    }
+
+    private fun buildDashboardState(
+        lockEnabled: Boolean,
+        currentProfile: ProfileStore.Profile,
+        logsCount: Int,
+        usbDebuggingActive: Boolean
+    ): DashboardUiState {
+        val events = currentProfile.enrolledSession().events
+        val routineUsable = currentProfile.isRoutineUsable()
+        val grip = gripOf(currentProfile.enrolledTrace)
+        val takes = if (currentProfile.enrolledTrace == null) 0 else 1 + currentProfile.extraTraces.size
+        val threatCtx = ThreatContext.resolveEffectivePreset(currentProfile.preset, usbDebuggingActive)
+
+        val avgDwell = if (events.isNotEmpty()) {
+            events.map { it.durationMs }.average().toFloat()
+        } else {
+            0f
+        }
+        val avgGap = when {
+            events.size > 1 -> events.drop(1).map { it.gapBeforeMs }.average().toFloat()
+            events.size == 1 -> events.first().gapBeforeMs
+            else -> 0f
+        }
+        val postureLabel = when (grip) {
+            is GripInfo.Enrolled -> "Handheld • Pitch ${grip.pitch.roundToInt()}°"
+            is GripInfo.None -> "Flat Surface • Tilt Disabled"
+        }
+
+        return DashboardUiState(
+            lockEnabled = lockEnabled,
+            routineUsable = routineUsable,
+            routineProblem = routineProblemFor(currentProfile),
+            enrolled = currentProfile.enrolledTrace != null,
+            takeCount = takes,
+            maxTakes = MAX_TAKES,
+            actionSummary = formatActionSummary(events, currentProfile.stringMode),
+            avgDwellMs = avgDwell,
+            avgGapMs = avgGap,
+            postureLabel = postureLabel,
+            hasEnrolledHold = grip is GripInfo.Enrolled,
+            securityPreset = threatCtx.effective,
+            selectedPreset = threatCtx.selected,
+            usbDebuggingActive = threatCtx.usbDebuggingActive,
+            elevatedByUsbDebugging = threatCtx.elevatedByUsbDebugging,
+            enrolledEvents = events,
+            recentLogsCount = logsCount
+        )
+    }
+
+    private fun formatActionSummary(events: List<DetectedEvent>, stringMode: Boolean): String {
+        if (events.isEmpty()) return ""
+        val strokes = AutoSegmenter.splitIntoContacts(events.flatMap { it.touches }).size
+        if (stringMode) {
+            return if (strokes > 1) "Signature ($strokes strokes)" else "Continuous Signature"
+        }
+        if (SessionScorer.isSignatureRoutine(DetectedSession(events))) {
+            return if (strokes > 1) "Signature ($strokes strokes)" else "Signature"
+        }
+        val counts = events.groupingBy { it.kind }.eachCount()
+        return counts.entries.joinToString(", ") { (kind, count) ->
+            val noun = when (kind) {
+                SegmentKind.TAP -> if (count == 1) "Tap" else "Taps"
+                SegmentKind.HOLD -> if (count == 1) "Hold" else "Holds"
+                SegmentKind.SWIPE -> if (count == 1) "Swipe" else "Swipes"
+                SegmentKind.DRAW -> if (count == 1) "Draw" else "Draws"
+                SegmentKind.SHAKE -> if (count == 1) "Shake" else "Shakes"
+                SegmentKind.STRING -> if (count == 1) "Stroke" else "Strokes"
+            }
+            "$count $noun"
+        }
+    }
+
     private fun persist() {
-        profile = profile.copy(
+        val snapshot = profile.copy(
             enrolledTrace = enrolledTrace,
             extraTraces = extraTraces,
             enrolledSummary = enrolledSummary,
             lockEnabled = lockEnabled,
-            strongMode = strongMode,
             setupDone = setupDone,
             securityLevel = securityLevel,
             attemptsBeforePin = attemptsBeforePin,
             lockDelaySeconds = lockDelaySeconds,
             stringMode = stringMode
         )
+        profile = snapshot
+        profileSnapshotFlow.value = snapshot
+        val appContext = getApplication<Application>()
+        pendingPersistCount.incrementAndGet()
+        persistExecutor.execute {
+            try {
+                ProfileStore.save(appContext, snapshot)
+            } finally {
+                pendingPersistCount.decrementAndGet()
+            }
+        }
+    }
+
+    fun updateFallbackPin(pin: String) {
+        val updated = ProfileStore.setFallbackPin(getApplication(), pin)
+        profile = updated
+        hasFallbackPin = updated.hasFallbackPin
+        profileSnapshotFlow.value = updated
+    }
+
+    fun clearFallbackPin() {
+        profile = profile.copy(fallbackPinHash = "", fallbackPinSalt = "")
+        hasFallbackPin = false
         ProfileStore.save(getApplication(), profile)
+        profileSnapshotFlow.value = profile
     }
 
     // -- enrolment -----------------------------------------------------------
 
-    /** Save a newly recorded session as the user's routine. Replaces everything. */
-    fun enroll(trace: Trace) {
-        val session = AutoSegmenter.segment(trace, stringMode)
+    private fun commitPrimaryTake(trace: Trace, session: DetectedSession) {
         enrolledTrace = trace
         extraTraces = emptyList()
         enrolledSummary = session.summary()
+        cachedEventsTrace = trace
+        cachedEventsStringMode = stringMode
+        cachedEventsList = session.events
         persist()
     }
 
-    /**
-     * Add another recording of the same routine.
-     *
-     * Takes are held to [MAX_TAKES], and a take that is not the same routine as
-     * the first one is refused: three different routines are three different
-     * locks, not three samples of one.
-     *
-     * Returns false, with a reason, if it could not be added.
-     */
-    fun addTake(trace: Trace): Result {
-        val session = AutoSegmenter.segment(trace, stringMode)
-        if (session.events.size < 2 && !stringMode) {
+    private fun applyAdditionalTake(trace: Trace, session: DetectedSession): Result {
+        if (!AutoSegmenter.isUsableSession(session, stringMode, trace.touches.size)) {
             return Result.Failed("That recording was too short to be a valid take.")
         }
-        if (session.summary() != enrolledSummary) {
+        if (enrolledTrace == null) {
+            commitPrimaryTake(trace, session)
+            return Result.Ok(1)
+        }
+        val existingSession = DetectedSession(enrolledEvents, 0f, enrolledTrace?.motion ?: emptyList())
+        val sigCompat = SessionScorer.isSignatureRoutine(existingSession) &&
+            SessionScorer.isSignatureRoutine(session) &&
+            AutoSegmenter.splitIntoContacts(trace.touches).size ==
+            AutoSegmenter.splitIntoContacts(existingSession.events.flatMap { it.touches }).size
+        if (!sigCompat && session.summary() != enrolledSummary) {
             return Result.Failed(
                 "That is a different routine (\"${session.summary()}\"). " +
                     "Each take must be the same actions in the same order."
             )
-        }
-        if (enrolledTrace == null) {
-            // No first take yet, so this one becomes it.
-            enroll(trace)
-            return Result.Ok(1)
         }
         if (totalTakes() >= MAX_TAKES) {
             return Result.Failed("You already have $MAX_TAKES takes. That is the limit.")
@@ -162,13 +356,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return Result.Ok(totalTakes())
     }
 
-    /** Discard one take. Index 0 is the first one. */
+    /** Asynchronous enrollment off the main thread so multi-take transitions stay jank-free. */
+    fun enrollAsync(trace: Trace, onComplete: () -> Unit) {
+        val continuous = stringMode
+        viewModelScope.launch {
+            val session = withContext(Dispatchers.Default) {
+                AutoSegmenter.segment(trace, continuous)
+            }
+            commitPrimaryTake(trace, session)
+            onComplete()
+        }
+    }
+
+    fun addTakeAsync(trace: Trace, onComplete: (Result) -> Unit) {
+        val continuous = stringMode
+        viewModelScope.launch {
+            val session = withContext(Dispatchers.Default) {
+                AutoSegmenter.segment(trace, continuous)
+            }
+            onComplete(applyAdditionalTake(trace, session))
+        }
+    }
+
+    /** Save a newly recorded session as the user's routine. Replaces everything. */
+    fun enroll(trace: Trace) {
+        commitPrimaryTake(trace, AutoSegmenter.segment(trace, stringMode))
+    }
+
+    fun addTake(trace: Trace): Result =
+        applyAdditionalTake(trace, AutoSegmenter.segment(trace, stringMode))
+
     fun removeTake(index: Int) {
         val all = (listOfNotNull(enrolledTrace) + extraTraces).toMutableList()
         if (index !in all.indices) return
         all.removeAt(index)
-        // The first take always lives in enrolledTrace, so promote the next one
-        // into its place rather than leaving a gap.
         enrolledTrace = all.firstOrNull()
         extraTraces = all.drop(1)
         enrolledSummary = enrolledTrace?.let {
@@ -177,55 +398,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    /** Outcome of trying to add a take. */
     sealed interface Result {
         data class Ok(val count: Int) : Result
         data class Failed(val why: String) : Result
     }
 
-    /** How many takes the user has recorded. */
     fun totalTakes(): Int = if (enrolledTrace == null) 0 else 1 + extraTraces.size
 
     fun clearEnrolled() {
         enrolledTrace = null
         extraTraces = emptyList()
         enrolledSummary = ""
-        persist()
+        updateLockEnabled(false)
     }
 
     // -- usability checks -----------------------------------------------------
 
-    /**
-     * True when the enrolled routine is good enough to lock with.
-     *
-     * We insist on at least two distinct actions. A routine of a single tap is
-     * trivially guessable and would give a false sense of security, so we
-     * refuse to let the user lock the phone with one.
-     */
     fun isRoutineUsable(): Boolean {
-        // A string is one continuous stroke that is hard to guess, so a single
-        // event is meaningful there. Other modes need at least two actions,
-        // because one tap on its own would be trivially guessable.
-        val trace = enrolledTrace
-        if (stringMode) return trace != null && trace.touches.size > 20
-        return enrolledEvents.size >= 2
+        val trace = enrolledTrace ?: return false
+        return AutoSegmenter.isUsableSession(
+            session = DetectedSession(enrolledEvents, 0f, trace.motion),
+            stringMode = stringMode,
+            rawTouchCount = trace.touches.size
+        )
     }
 
-    /** Why the lock cannot be turned on yet — shown in red on the home screen. */
-    fun routineProblem(): String? {
-        if (enrolledTrace == null) {
-            return "Record your routine first. Tap \"Set up routine\" and perform " +
-                "a short sequence of actions."
+    fun routineProblem(): String? = routineProblemFor(profile)
+
+    private fun routineProblemFor(p: ProfileStore.Profile): String? {
+        if (p.enrolledTrace == null) {
+            return "Enroll a 3-take behavioral signature before enabling lock protection."
         }
-        if (stringMode) {
-            return if (enrolledTrace?.touches?.size ?: 0 <= 20)
+        if (p.stringMode) {
+            return if (p.enrolledTrace.touches.size <= 20)
                 "That string is too short. Draw a longer stroke so it is secure."
             else null
         }
-        val events = enrolledEvents
-        if (events.size < 2) {
-            return "Your routine only has ${events.size} action. Do at least two " +
-                "different actions (for example tap, then draw) so it is secure."
+        val session = p.enrolledSession()
+        if (!AutoSegmenter.isUsableSession(session, p.stringMode, p.enrolledTrace.touches.size)) {
+            return "Perform at least two actions or a longer freehand signature so it is secure."
         }
         return null
     }
@@ -233,33 +444,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // -- settings -------------------------------------------------------------
 
     fun updateLockEnabled(enabled: Boolean) {
-        // Never let the lock engage with a routine that cannot be matched.
-        if (enabled && !isRoutineUsable()) {
-            lockEnabled = false
-            LockService.stop(getApplication())
-            persist()
-            return
-        }
-        lockEnabled = enabled
-        if (!enabled) {
-            // Turning the lock off must always give the phone back to the user.
-            strongMode = false
+        val targetEnabled = if (enabled && !isRoutineUsable()) false else enabled
+        lockEnabled = targetEnabled
+        if (!targetEnabled) {
             Watchdog.restoreSystemLock(getApplication())
             LockService.stop(getApplication())
         } else {
             LockService.start(getApplication())
         }
         persist()
-    }
-
-    fun updateStrongMode(enabled: Boolean) {
-        if (enabled) {
-            strongMode = AdminReceiver.enableStrongMode(getApplication())
-        } else {
-            Watchdog.restoreSystemLock(getApplication())
-            strongMode = false
+        viewModelScope.launch {
+            DashboardPreferences.setLockEnabled(getApplication(), targetEnabled)
         }
-        persist()
     }
 
     fun updateSecurityLevel(level: String) {
@@ -268,12 +464,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateStringMode(enabled: Boolean) {
-        // Changing this changes how a routine is read, so the old enrolment is
-        // no longer valid and must be discarded rather than silently mismatched.
         stringMode = enabled
         enrolledTrace = null
+        extraTraces = emptyList()
         enrolledSummary = ""
-        persist()
+        updateLockEnabled(false)
     }
 
     fun updateLockDelay(seconds: Int) {
@@ -286,14 +481,72 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /** Reload active encrypted profile state from disk so Settings never displays stale data. */
+    fun syncProfileFromStore() {
+        if (pendingPersistCount.get() > 0) {
+            refreshThreatContext()
+            return
+        }
+        val loaded = ProfileStore.load(getApplication())
+        profile = loaded
+        enrolledTrace = loaded.enrolledTrace
+        extraTraces = loaded.extraTraces
+        enrolledSummary = loaded.enrolledSummary
+        securityLevel = loaded.securityLevel
+        attemptsBeforePin = loaded.attemptsBeforePin
+        lockDelaySeconds = loaded.lockDelaySeconds
+        setupDone = loaded.setupDone
+        stringMode = loaded.stringMode
+        hasFallbackPin = loaded.hasFallbackPin
+        profileSnapshotFlow.value = loaded
+        refreshThreatContext()
+    }
+
+    fun clearUnlockLogs() {
+        viewModelScope.launch {
+            DashboardPreferences.clearUnlockLogs(getApplication())
+        }
+    }
+
+    fun logSessionVerification(method: String, result: SessionResult) {
+        lastResult = result
+        val threatCtx = ThreatContext.resolve(getApplication(), SecurityPreset.fromLabel(securityLevel))
+        val presetLabel = if (threatCtx.elevatedByUsbDebugging) {
+            "Strict (USB Debug)"
+        } else {
+            threatCtx.effective.label
+        }
+        DashboardPreferences.recordUnlockAttemptAsync(
+            getApplication(),
+            result.toUnlockLogEntry(
+                timestampMs = System.currentTimeMillis(),
+                method = method,
+                preset = presetLabel
+            )
+        )
+    }
+
     // -- unlock ---------------------------------------------------------------
 
-    /** Score a fresh attempt against the enrolled routine. */
-    fun verify(attempt: Trace): SessionResult {
-        val enrolled = enrolledTrace?.let { AutoSegmenter.segment(it, stringMode) } ?: DetectedSession()
+    /** Score a fresh attempt against the enrolled routine using the active preset. */
+    fun verify(attempt: Trace, method: String = "Test Unlock"): SessionResult {
+        val references = profile.allSessions().ifEmpty {
+            val single = enrolledTrace?.let { AutoSegmenter.segment(it, stringMode) } ?: DetectedSession()
+            if (single.isEmpty) emptyList() else listOf(single)
+        }
         val attempted = AutoSegmenter.segment(attempt, stringMode)
-        val result = SessionScorer.compare(enrolled, attempted)
+        val threatCtx = ThreatContext.resolve(getApplication(), SecurityPreset.fromLabel(securityLevel))
+        val outcome = MultiTakeScorer.bestOf(references, attempted, threatCtx.effective)
+        val result = outcome.best
         lastResult = result
+        DashboardPreferences.recordUnlockAttemptAsync(
+            getApplication(),
+            result.toUnlockLogEntry(
+                timestampMs = System.currentTimeMillis(),
+                method = method,
+                preset = if (threatCtx.elevatedByUsbDebugging) "Strict (USB Debug)" else threatCtx.effective.label
+            )
+        )
         return result
     }
 

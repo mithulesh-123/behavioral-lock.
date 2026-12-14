@@ -5,8 +5,15 @@ import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,19 +25,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,43 +51,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.block.behaviortlock.AdminReceiver
 import com.block.behaviortlock.LockOverlay
+import com.block.behaviortlock.ui.theme.TapMotionColors
 
 // ---------------------------------------------------------------------------
-// Onboarding.kt — the first-run walkthrough.
+// Onboarding.kt — Awwwards-inspired editorial welcome & permission walkthrough
+// matching the Gemini light-aurora visual language.
 //
-// It runs once, on first launch, and it is deliberately short. The most
-// important job it does is collect the two permissions up front, because the
-// lock silently does nothing without the overlay permission and that is the
-// single most confusing failure the app can have.
-//
-// Every permission row shows its LIVE state, so the user can see each step
-// complete as they grant it. Nothing here can trap the user: "Skip for now"
-// is always available and the app still works, it just cannot lock yet.
-//
-// Layout: only the step body scrolls. The header and the buttons are fixed,
-// so "Next" is always reachable no matter how long the step is.
+// Collects overlay and optional device-admin permissions with live resume checks,
+// while always keeping "Skip" available so the user is never blocked.
 // ---------------------------------------------------------------------------
 
-private const val STEPS = 3
+private const val WELCOME_STEPS = 3
 
 @Composable
-fun OnboardingScreen(
+fun AwwwardsWelcomeScreen(
     onFinished: () -> Unit,
     onRecordRoutine: () -> Unit
 ) {
     val context = LocalContext.current
     var step by remember { mutableIntStateOf(0) }
 
-    // Re-read the permission state every time we come back to the foreground,
-    // because the user grants them in system Settings and returns here.
+    // Re-read permission state whenever the user returns from Android Settings.
     var overlayGranted by remember { mutableStateOf(LockOverlay.canDraw(context)) }
     var adminGranted by remember { mutableStateOf(AdminReceiver.isAdminActive(context)) }
     LifecycleResumeEffect(Unit) {
@@ -87,222 +88,340 @@ fun OnboardingScreen(
         onPauseOrDispose { }
     }
 
-    val lastStep = step == STEPS - 1
+    val lastStep = step == WELCOME_STEPS - 1
+    val stepEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            // Paint our own background rather than relying on the window's.
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 24.dp)
-            .padding(top = 40.dp, bottom = 20.dp)
+    GeminiAuroraWashBackground(
+        state = AuroraState.IDLE,
+        modifier = Modifier.fillMaxSize()
     ) {
-        // ---- Fixed header: progress dots ----
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            repeat(STEPS) { i ->
-                val active by animateFloatAsState(
-                    targetValue = if (i <= step) 1f else 0.25f,
-                    animationSpec = tween(250),
-                    label = "dot"
-                )
-                Box(
-                    Modifier
-                        .size(if (i == step) 10.dp else 8.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = active))
-                )
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-
-        // ---- Scrolling step body ----
         Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(horizontal = 24.dp)
+                .padding(top = 18.dp, bottom = 20.dp)
         ) {
-            when (step) {
-                0 -> WelcomeStep()
-                1 -> PermissionStep(
-                    overlayGranted = overlayGranted,
-                    adminGranted = adminGranted,
-                    onGrantOverlay = {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:${context.packageName}")
-                            )
+            // ---- Top editorial header: pill progress indicators + skip ----
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(WELCOME_STEPS) { index ->
+                        val isCurrent = index == step
+                        val isCompleted = index < step
+                        val pillWidth by animateDpAsState(
+                            targetValue = if (isCurrent) 28.dp else 8.dp,
+                            animationSpec = tween(durationMillis = 280, easing = stepEase),
+                            label = "welcomeStepPillWidth"
                         )
-                    },
-                    onGrantAdmin = {
-                        context.startActivity(
-                            Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                                putExtra(
-                                    DevicePolicyManager.EXTRA_DEVICE_ADMIN,
-                                    ComponentName(context, AdminReceiver::class.java)
+                        Box(
+                            modifier = Modifier
+                                .width(pillWidth)
+                                .height(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        isCurrent || isCompleted -> GeminiColors.PrimaryBlue
+                                        else -> GeminiColors.SurfacePill
+                                    }
                                 )
-                            }
                         )
                     }
-                )
-                else -> ReadyStep(
-                    overlayGranted = overlayGranted,
-                    onRecord = onRecordRoutine
-                )
+                }
+
+                TextButton(onClick = onFinished) {
+                    Text(
+                        text = if (lastStep) "Done" else "Skip for now",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = GeminiColors.TextSecondary
+                    )
+                }
             }
 
-            Spacer(Modifier.height(16.dp))
-        }
+            Spacer(modifier = Modifier.height(20.dp))
 
-        // The overlay permission is the one thing that makes the lock work at
-        // all, so this step cannot be advanced past until it is granted.
-        if (step == 1 && !overlayGranted) {
-            Text(
-                "Grant \"Display over other apps\" to continue — the lock " +
-                    "cannot appear without it.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error
-            )
-            Spacer(Modifier.height(12.dp))
-        }
-
-        // ---- Fixed navigation ----
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = onFinished) {
-                Text("Skip for now", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Button(
-                onClick = { if (lastStep) onFinished() else step += 1 },
-                enabled = if (step == 1) overlayGranted else true
+            // ---- Animated step body ----
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
-                Text(if (lastStep) "Go to app" else "Next")
+                AnimatedContent(
+                    targetState = step,
+                    transitionSpec = {
+                        (fadeIn(tween(260, easing = stepEase)) +
+                            slideInVertically(tween(260, easing = stepEase)) { it / 16 }) togetherWith
+                            (fadeOut(tween(180)) +
+                                slideOutVertically(tween(180)) { -it / 16 })
+                    },
+                    label = "awwwardsWelcomeStep"
+                ) { activeStep ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        when (activeStep) {
+                            0 -> EditorialWelcomeStep()
+                            1 -> WelcomePermissionStep(
+                                overlayGranted = overlayGranted,
+                                adminGranted = adminGranted,
+                                onGrantOverlay = {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                },
+                                onGrantAdmin = {
+                                    context.startActivity(
+                                        Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                                            putExtra(
+                                                DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+                                                ComponentName(context, AdminReceiver::class.java)
+                                            )
+                                        }
+                                    )
+                                }
+                            )
+                            else -> WelcomeReadyStep(overlayGranted = overlayGranted)
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+            }
+
+            if (step == 1 && !overlayGranted) {
+                Text(
+                    text = "Grant \"Display over other apps\" to continue — the lock overlay cannot appear without it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = GeminiColors.ErrorRed,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
+
+            // ---- Bottom floating pill navigation ----
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val canAdvance = step != 1 || overlayGranted
+                if (lastStep) {
+                    StarBorderButton(
+                        label = "Create My Behavioral Key",
+                        subtitle = "Enroll 3 consistent takes",
+                        icon = Icons.Outlined.Fingerprint,
+                        badgeTint = TapMotionColors.CyberElectricPurple,
+                        enabled = canAdvance,
+                        onClick = onRecordRoutine
+                    )
+                } else {
+                    FloatingPillActionBar(
+                        label = if (step == 1 && !overlayGranted) "Grant overlay to continue" else "Continue",
+                        icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                        badgeTint = if (canAdvance) GeminiColors.PrimaryBlue else GeminiColors.TextSecondary,
+                        enabled = canAdvance,
+                        onClick = { step += 1 }
+                    )
+                }
+
+                if (step > 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FloatingPillButton(
+                            label = "Back",
+                            icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                            containerColor = GeminiColors.SurfacePill,
+                            onClick = { step -= 1 }
+                        )
+                        if (lastStep) {
+                            FloatingPillButton(
+                                label = "Go to dashboard",
+                                containerColor = GeminiColors.CanvasWhite,
+                                onClick = onFinished
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
+/**
+ * Compatibility alias forwarding to [AwwwardsWelcomeScreen].
+ */
 @Composable
-private fun WelcomeStep() {
-    OnboardingIcon(Icons.Default.Fingerprint)
-    Text(
-        "Unlock with how you behave",
-        style = MaterialTheme.typography.headlineMedium,
-        modifier = Modifier.padding(top = 20.dp)
+fun OnboardingScreen(
+    onFinished: () -> Unit,
+    onRecordRoutine: () -> Unit
+) {
+    AwwwardsWelcomeScreen(
+        onFinished = onFinished,
+        onRecordRoutine = onRecordRoutine
     )
-    Spacer(Modifier.height(10.dp))
+}
+
+@Composable
+private fun EditorialWelcomeStep() {
+    Surface(
+        shape = CircleShape,
+        color = GeminiColors.CanvasWhite,
+        shadowElevation = 4.dp,
+        modifier = Modifier.size(72.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            TapMotionPadlockLogo(size = 42.dp)
+        }
+    }
+
+    Spacer(modifier = Modifier.height(22.dp))
+
+    StatusPill(
+        text = "KINETIC IDENTITY",
+        color = GeminiColors.PrimaryBlue
+    )
+
+    Spacer(modifier = Modifier.height(14.dp))
+
+    TechHeroTitle(
+        text = "Not a pattern. Not a PIN. You are the key.",
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        color = GeminiColors.TextPrimary
+    )
+
+    Spacer(modifier = Modifier.height(12.dp))
+
     Text(
-        "Instead of a PIN you have to remember, record a short routine — tap, " +
-            "draw, swipe, shake — and repeat it to unlock. The app checks the " +
-            "shape of what you drew, how fast, and the pauses between actions.",
+        text = "Record a short kinetic routine — tap, swipe, draw, or hold naturally — and repeat it to unlock. TapMotion Lock reads your micro-timing, path geometry, and hold posture.",
         style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        color = GeminiColors.TextSecondary
     )
-    Spacer(Modifier.height(20.dp))
-    SectionCard(title = "Your privacy") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+    Spacer(modifier = Modifier.height(22.dp))
+
+    SectionCard(
+        title = "Your privacy",
+        subtitle = "Verified strictly on-device"
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PrivacyLine("No camera", "never requested")
             PrivacyLine("No microphone", "never requested")
-            PrivacyLine("No network", "works entirely offline")
-            PrivacyLine("No location", "never requested")
+            PrivacyLine("100% offline", "zero network telemetry")
+            PrivacyLine("Encrypted vault", "AES-256-GCM hardware keystore")
         }
     }
 }
 
 @Composable
-private fun PermissionStep(
+private fun WelcomePermissionStep(
     overlayGranted: Boolean,
     adminGranted: Boolean,
     onGrantOverlay: () -> Unit,
     onGrantAdmin: () -> Unit
 ) {
-    OnboardingIcon(Icons.Default.Shield)
-    Text(
-        "Two permissions",
-        style = MaterialTheme.typography.headlineMedium,
-        modifier = Modifier.padding(top = 20.dp)
-    )
-    Text(
-        "Both are needed before the lock can run. Tap each one to grant it; " +
-            "the tick appears as soon as it is done.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 8.dp)
+    WelcomeBadge(icon = Icons.Outlined.Shield)
+
+    Spacer(modifier = Modifier.height(20.dp))
+
+    TechHeroTitle(
+        text = "Two system permissions",
+        color = GeminiColors.TextPrimary
     )
 
-    Spacer(Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(10.dp))
 
-    SectionCard(title = "Required") {
-        Column {
+    Text(
+        text = "Needed so TapMotion Lock can protect your screen immediately when you wake the phone. Each check turns green as soon as it is granted.",
+        style = MaterialTheme.typography.bodyLarge,
+        color = GeminiColors.TextSecondary
+    )
+
+    Spacer(modifier = Modifier.height(22.dp))
+
+    SectionCard(title = "Required access") {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             PermissionRow(
-                "Display over other apps",
-                "Lets the lock draw over the screen",
-                overlayGranted,
-                "Grant",
-                onGrantOverlay
+                title = "Display over other apps",
+                subtitle = "Renders the kinetic lock overlay on screen wake",
+                granted = overlayGranted,
+                buttonLabel = "Grant",
+                onClick = onGrantOverlay
             )
-            Spacer(Modifier.height(14.dp))
             PermissionRow(
-                "Device administrator",
-                "Lets the app lock the phone and recover it",
-                adminGranted,
-                "Activate",
-                onGrantAdmin
+                title = "Device administrator",
+                subtitle = "Enables immediate lock & security enforcement",
+                granted = adminGranted,
+                buttonLabel = "Activate",
+                onClick = onGrantAdmin
             )
         }
     }
 }
 
 @Composable
-private fun ReadyStep(
-    overlayGranted: Boolean,
-    onRecord: () -> Unit
-) {
-    OnboardingIcon(Icons.Default.Lock)
-    Text(
-        "Record your routine",
-        style = MaterialTheme.typography.headlineMedium,
-        modifier = Modifier.padding(top = 20.dp)
+private fun WelcomeReadyStep(overlayGranted: Boolean) {
+    WelcomeBadge(icon = Icons.Outlined.Fingerprint)
+
+    Spacer(modifier = Modifier.height(20.dp))
+
+    TechHeroTitle(
+        text = "Craft your 3-take routine",
+        color = GeminiColors.TextPrimary
     )
+
+    Spacer(modifier = Modifier.height(10.dp))
+
     Text(
-        if (overlayGranted)
-            "One last step. Perform a short sequence of actions in one go — " +
-                "for example tap three times, draw a shape, then shake. The " +
-                "app works out what each action was."
-        else
-            "You have not granted the overlay permission yet, so the lock " +
-                "cannot run. Go back and grant it, then record your routine.",
+        text = if (overlayGranted) {
+            "Perform your gesture naturally three times in a row — taps, swipes, holds, or subtle tilts — so TapMotion Lock learns your authentic rhythm."
+        } else {
+            "Overlay permission is still off, so the lock overlay cannot appear yet. You can go back to grant it now or explore the dashboard first."
+        },
         style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 8.dp)
+        color = GeminiColors.TextSecondary
     )
-    Spacer(Modifier.height(20.dp))
-    Button(onClick = onRecord, modifier = Modifier.fillMaxWidth()) {
-        Text("Record my routine")
+
+    Spacer(modifier = Modifier.height(22.dp))
+
+    SectionCard(
+        title = "Shoulder-surf safe",
+        subtitle = "Privacy built into the lock canvas"
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrivacyLine("Ephemeral ripples", "fades in 500ms, never lingers")
+            PrivacyLine("Timing & posture", "micro-rhythms others cannot copy")
+            PrivacyLine("Emergency fallback", "PBKDF2-backed PIN option in Settings")
+        }
     }
 }
 
-// ---- small shared pieces ---------------------------------------------------
-
 @Composable
-private fun OnboardingIcon(icon: ImageVector) {
-    Box(
-        Modifier
-            .size(84.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-        contentAlignment = Alignment.Center
+private fun WelcomeBadge(icon: ImageVector) {
+    Surface(
+        shape = CircleShape,
+        color = GeminiColors.SurfacePill,
+        modifier = Modifier.size(68.dp)
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.size(40.dp)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = GeminiColors.PrimaryBlue,
+                modifier = Modifier.size(32.dp)
+            )
+        }
     }
 }
 
@@ -316,36 +435,44 @@ private fun PermissionRow(
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
-            Modifier
-                .size(36.dp)
+            modifier = Modifier
+                .size(38.dp)
                 .clip(CircleShape)
                 .background(
-                    if (granted) GREEN.copy(alpha = 0.2f)
-                    else MaterialTheme.colorScheme.surfaceVariant
+                    if (granted) GeminiColors.Success.copy(alpha = 0.16f)
+                    else GeminiColors.SurfacePill
                 ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                if (granted) Icons.Default.Check else Icons.Default.Visibility,
+                imageVector = if (granted) Icons.Default.Check else Icons.Outlined.Visibility,
                 contentDescription = if (granted) "Granted" else "Not granted",
-                tint = if (granted) GREEN else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (granted) GeminiColors.Success else GeminiColors.TextSecondary,
                 modifier = Modifier.size(20.dp)
             )
         }
         Column(
-            Modifier
+            modifier = Modifier
                 .weight(1f)
-                .padding(start = 12.dp)
+                .padding(horizontal = 12.dp)
         ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
-                subtitle,
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = GeminiColors.TextPrimary
+            )
+            Text(
+                text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = GeminiColors.TextSecondary
             )
         }
         if (!granted) {
-            OutlinedButton(onClick = onClick) { Text(buttonLabel) }
+            FloatingPillButton(
+                label = buttonLabel,
+                containerColor = GeminiColors.CanvasWhite,
+                onClick = onClick
+            )
         }
     }
 }
@@ -354,22 +481,21 @@ private fun PermissionRow(
 private fun PrivacyLine(label: String, note: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
-            Icons.Default.Check,
+            imageVector = Icons.Default.Check,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint = GeminiColors.PrimaryBlue,
             modifier = Modifier.size(18.dp)
         )
         Text(
-            "  $label — ",
+            text = "  $label — ",
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            color = GeminiColors.TextPrimary
         )
         Text(
-            note,
+            text = note,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = GeminiColors.TextSecondary
         )
     }
 }
-
-private val GREEN = Color(0xFF22C55E)

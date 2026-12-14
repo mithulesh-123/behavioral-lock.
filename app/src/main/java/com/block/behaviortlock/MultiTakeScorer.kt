@@ -39,27 +39,34 @@ object MultiTakeScorer {
      */
     fun bestOf(
         references: List<DetectedSession>,
-        attempt: DetectedSession
+        attempt: DetectedSession,
+        preset: SecurityPreset = SecurityPreset.STANDARD
     ): MatchOutcome {
         if (references.isEmpty()) {
-            val empty = SessionScorer.compare(DetectedSession(), attempt)
+            val empty = SessionScorer.compare(DetectedSession(), attempt, preset)
             return MatchOutcome(
                 best = empty, bestIndex = 0, results = listOf(empty), passedCount = 0
             )
         }
 
-        val results = references.map { SessionScorer.compare(it, attempt) }
-        val best = results.minWith(
+        val startNs = System.nanoTime()
+        val digitizerLivePressure = PressureFusion.hasDynamicRawPressureInTakes(references)
+        val results = references.map {
+            SessionScorer.compare(it, attempt, preset, liveRawPressureOverride = digitizerLivePressure)
+        }
+        val bestRaw = results.minWith(
             // Fewer = better: passes rank above failures, then higher score wins.
             compareBy<SessionResult> { if (it.passed) 0 else 1 }
                 .thenByDescending { it.totalScore }
         )
+        val totalElapsedMs = ((System.nanoTime() - startNs) / 1_000_000f).coerceAtLeast(0.1f)
+        val best = bestRaw.copy(inferenceLatencyMs = totalElapsedMs)
 
         // How many takes the attempt satisfied, for measuring a stricter rule
         // later without changing anything else.
         val passed = results.count { it.passed }
 
-        return MatchOutcome(best = best, bestIndex = results.indexOf(best), results = results, passedCount = passed)
+        return MatchOutcome(best = best, bestIndex = results.indexOf(bestRaw), results = results, passedCount = passed)
     }
 
     /**

@@ -19,7 +19,7 @@ import kotlin.math.sqrt
 
 /** How close two values are, as a 0..100 score. Tolerance grows with the value. */
 private fun closeness(value: Float, target: Float, tolerance: Float): Float {
-    if (target.isNaN() || value.isNaN()) return 0f
+    if (!target.isFinite() || !value.isFinite() || !tolerance.isFinite()) return 0f
     val diff = abs(value - target)
     val t = if (tolerance <= 0f) 0.0001f else tolerance
     return (100f * (1f - diff / t)).coerceIn(0f, 100f)
@@ -89,10 +89,10 @@ object Scorer {
 
         // Score against every enrolled template, keep the best result.
         // (People repeat their own gesture a little differently each time.)
-        val best = templates
+        return templates
             .map { scoreAgainst(kind, ShapeBuilder.build(it), ShapeBuilder.build(attempt)) }
-            .maxByOrNull { it.total }!!
-        return best
+            .maxByOrNull { it.total }
+            ?: SegmentResult(kind, emptyList(), 0f, false)
     }
 
     /** Compare one attempt against one specific reference. */
@@ -156,18 +156,19 @@ object Scorer {
             )
         }
 
-        // --- Pressure (skipped when the phone reports none) ------------------
-        if (reference.hasPressure) {
-            val pTol = ((reference.meanPressure + reference.peakPressure) / 2f * PRESSURE_TOLERANCE)
-                .coerceAtLeast(0.05f)
-            val pScore = closeness(attempt.meanPressure, reference.meanPressure, pTol)
+        // --- Pressure (hardware-adaptive; skipped only when zero signals exist) ---
+        val refPressure = reference.effectivePressure.takeIf { it.isFinite() } ?: reference.meanPressure
+        val attPressure = attempt.effectivePressure.takeIf { it.isFinite() } ?: attempt.meanPressure
+        if (reference.hasPressure && refPressure.isFinite()) {
+            val pTol = (maxOf(refPressure, 0.25f) * PRESSURE_TOLERANCE).coerceAtLeast(0.12f)
+            val pScore = if (attPressure.isFinite()) closeness(attPressure, refPressure, pTol) else 0f
             factors += Factor(
                 "Pressure", pScore,
                 status(pScore, 50f),
-                "mean ${fmt(attempt.meanPressure)} vs ${fmt(reference.meanPressure)}"
+                "effective ${fmt(attPressure)} vs ${fmt(refPressure)}"
             )
         } else {
-            factors += Factor("Pressure", 0f, Factor.Status.SKIPPED, "Phone does not report pressure")
+            factors += Factor("Pressure", 0f, Factor.Status.SKIPPED, "Phone does not report pressure or force proxies")
         }
 
         // --- Motion / grip ---------------------------------------------------

@@ -79,7 +79,23 @@ data class Shape(
      * repeats what tilt jitter already says, and adding a second blocking test
      * on the same behaviour only makes the lock reject its owner more often.
      */
-    val meanGyro: Float = Float.NaN
+    val meanGyro: Float = Float.NaN,
+    /** Peak contact ellipse major axis in pixels across DOWN/MOVE samples. */
+    val peakTouchMajor: Float = 0f,
+    /** Peak contact ellipse area PI*(major/2)*(minor/2) in px^2. */
+    val peakContactAreaPx2: Float = 0f,
+    /** Peak normalized contact size reported by MotionEvent.getSize. */
+    val peakTouchSize: Float = 0f,
+    /** Peak linear |accelZ| (m/s^2) in [t_down - 10ms, t_down + 45ms]. */
+    val impactForceZ: Float = 0f,
+    /** Normalized contact area feature in 0..1. */
+    val contactAreaNorm: Float = 0f,
+    /** Normalized Z-axis tap impulse feature in 0..1. */
+    val impactForceZNorm: Float = 0f,
+    /** Observed raw pressure spread (max - min) across contact samples. */
+    val rawPressureSpread: Float = 0f,
+    /** Fused hardware-adaptive effective pressure (0..1), or NaN when unavailable. */
+    val effectivePressure: Float = Float.NaN
 ) {
     /**
      * True when this recording carries a usable reference for how the phone is
@@ -122,21 +138,20 @@ data class Shape(
      * should be refused.
      */
     val isFlat: Boolean
-        get() = abs(meanPitch) <= 10f && abs(meanRoll) <= 10f
+        get() = hasAttitude && abs(meanPitch) <= 10f && abs(meanRoll) <= 10f && tiltJitterDeg <= 5f
 
-    /** True when this phone actually reports real pressure values.
-     *
-     * A phone with no force touch reports a constant 1.0. A phone with real
-     * force touch reports values that VARY across the touch and often exceed
-     * 1.0. So we treat pressure as available only when we see variation or a
-     * peak above the nominal 1.0 baseline.
+    /**
+     * True when the device reported either dynamic capacitive raw pressure OR
+     * physical contact-area / Z-impulse force proxies. Constant static `1.0f`
+     * with no area or Z impulse returns `false`.
      */
     val hasPressure: Boolean
         get() {
+            if (effectivePressure.isFinite()) return true
             if (meanPressure.isNaN() || peakPressure.isNaN()) return false
-            // Available if the peak exceeds the 1.0 baseline, or if the average
-            // is meaningfully below it (some phones report 0..1 scaled values).
-            return peakPressure > 1.05f || meanPressure < 0.95f
+            return rawPressureSpread > PressureFusion.DYNAMIC_PRESSURE_SPREAD_THRESHOLD ||
+                peakPressure > 1.05f ||
+                meanPressure < 0.95f
         }
 }
 
@@ -147,10 +162,15 @@ object ShapeBuilder {
         val touches = trace.touches
         val motion = trace.motion
 
-        val raw = touches.map { it.x to it.y }
+        val signals = PressureFusion.extract(touches, motion)
+        val rawLive = PressureFusion.hasDynamicRawPressure(touches)
+
+        val raw = touches.mapNotNull {
+            if (it.x.isFinite() && it.y.isFinite()) it.x to it.y else null
+        }
         val box = boundingBox(raw)
 
-        return Shape(
+        val preliminary = Shape(
             dots = normalise(resample(raw)),
             centreX = box.centreX,
             centreY = box.centreY,
@@ -160,8 +180,8 @@ object ShapeBuilder {
             meanGapMs = meanGap(touches),
             gapDeviationMs = gapDeviation(touches),
             peakSpeed = peakSpeed(touches),
-            meanPressure = meanPressure(touches),
-            peakPressure = peakPressure(touches),
+            meanPressure = signals.rawMeanPressure,
+            peakPressure = signals.rawPeakPressure,
             maxFingers = trace.maxFingers,
             motionEnergy = motionEnergy(motion),
             rotationDeg = rotationDeg(motion),
@@ -169,7 +189,17 @@ object ShapeBuilder {
             meanPitch = meanPitch(motion),
             meanRoll = meanRoll(motion),
             tiltJitterDeg = tiltJitter(motion),
-            meanGyro = meanGyro(motion)
+            meanGyro = meanGyro(motion),
+            peakTouchMajor = signals.peakTouchMajor,
+            peakContactAreaPx2 = signals.peakContactAreaPx2,
+            peakTouchSize = signals.peakTouchSize,
+            impactForceZ = signals.impactForceZ,
+            contactAreaNorm = signals.contactAreaNorm,
+            impactForceZNorm = signals.impactForceZNorm,
+            rawPressureSpread = signals.rawPressureSpread
+        )
+        return preliminary.copy(
+            effectivePressure = PressureFusion.effectivePressure(preliminary, rawLive)
         )
     }
 
@@ -256,19 +286,9 @@ object ShapeBuilder {
         return out.take(SHAPE_POINTS)
     }
 
-    /** Scale points into the unit square (0..1) using the bounding box. */
-    private fun normalise(points: List<Pair<Float, Float>>): List<Pair<Float, Float>> {
-        if (points.isEmpty()) return List(SHAPE_POINTS) { 0.5f to 0.5f }
-        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
-        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-        for ((x, y) in points) {
-            if (x < minX) minX = x; if (x > maxX) maxX = x
-            if (y < minY) minY = y; if (y > maxY) maxY = y
-        }
-        val w = (maxX - minX).coerceAtLeast(1f)
-        val h = (maxY - minY).coerceAtLeast(1f)
-        return points.map { (x, y) -> ((x - minX) / w) to ((y - minY) / h) }
-    }
+    /** Scale points into `[0f..1f]` while preserving the bounding box's aspect ratio. */
+    private fun normalise(points: List<Pair<Float, Float>>): List<Pair<Float, Float>> =
+        SignatureAnalyzer.normalizePointsPreservingAspectRatio(points)
 
     // -- rhythm / timing -----------------------------------------------------
 
@@ -300,38 +320,31 @@ object ShapeBuilder {
         for (i in 1 until touches.size) {
             val dt = (touches[i].t - touches[i - 1].t) / 1_000_000f
             if (dt <= 0f) continue
-            val d = distance(touches[i - 1].x to touches[i - 1].y,
-                             touches[i].x to touches[i].y)
+            val dx = touches[i].x - touches[i - 1].x
+            val dy = touches[i].y - touches[i - 1].y
+            if (!dx.isFinite() || !dy.isFinite()) continue
+            val d = sqrt(dx * dx + dy * dy)
             val speed = (d / screenWidth) / (dt / 1000f)
-            if (speed > peak) peak = speed
+            if (speed.isFinite() && speed > peak) peak = speed
         }
         return peak
     }
 
-    // -- pressure ------------------------------------------------------------
-
-    private fun meanPressure(touches: List<TouchPoint>): Float {
-        if (touches.isEmpty()) return Float.NaN
-        return touches.map { it.pressure }.average().toFloat()
-    }
-
-    private fun peakPressure(touches: List<TouchPoint>): Float {
-        if (touches.isEmpty()) return Float.NaN
-        return touches.maxOf { it.pressure }
-    }
+    // -- pressure extracted cleanly via PressureFusion.extract(...) ---------
 
     // -- motion --------------------------------------------------------------
 
     private fun motionEnergy(motion: List<MotionPoint>): Float {
         if (motion.isEmpty()) return 0f
         var sum = 0.0
+        var n = 0
         for (m in motion) {
-            val mag = sqrt(
-                (m.accelX * m.accelX + m.accelY * m.accelY + m.accelZ * m.accelZ).toDouble()
-            )
-            sum += mag * mag
+            if (!m.accelX.isFinite() || !m.accelY.isFinite() || !m.accelZ.isFinite()) continue
+            val magSq = (m.accelX * m.accelX + m.accelY * m.accelY + m.accelZ * m.accelZ).toDouble()
+            sum += magSq
+            n++
         }
-        return sqrt(sum / motion.size).toFloat()
+        return if (n == 0) 0f else sqrt(sum / n).toFloat()
     }
 
     private fun steadiness(motion: List<MotionPoint>): Float {
@@ -400,13 +413,15 @@ object ShapeBuilder {
         val meanR = meanTilt(motion, false)
         if (meanP.isNaN() || meanR.isNaN()) return Float.NaN
         var sum = 0.0
+        var n = 0
         for (m in motion) {
-            if (m.pitch.isNaN() || m.roll.isNaN()) continue
+            if (m.pitch.isNaN() || m.roll.isNaN() || !m.pitch.isFinite() || !m.roll.isFinite()) continue
             val dPitch = m.pitch - meanP
             val dRoll = m.roll - meanR
             sum += (dPitch * dPitch + dRoll * dRoll).toDouble()
+            n++
         }
-        return sqrt(sum / motion.size).toFloat()
+        return if (n < 2) Float.NaN else sqrt(sum / n).toFloat()
     }
 
     /** Mean rotation rate in rad/s. NaN when the phone reported no gyro. */
