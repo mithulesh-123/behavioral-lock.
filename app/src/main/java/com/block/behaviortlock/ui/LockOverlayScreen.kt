@@ -243,7 +243,7 @@ fun LockOverlayScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Top floating pill bar + optional ADB threat badge
+        // Top floating pill bar + optional ADB threat / verifying edge badge
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -302,7 +302,7 @@ fun LockOverlayScreen(
                         TapMotionPadlockLogo(size = 18.dp)
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            text = "TapMotion Lock",
+                            text = if (phase == LockOverlayPhase.VERIFYING) "Verifying..." else "TapMotion Lock",
                             style = MaterialTheme.typography.labelLarge,
                             color = GeminiColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold
@@ -390,101 +390,51 @@ fun LockOverlayScreen(
                     .align(Alignment.Center)
                     .padding(horizontal = 24.dp)
             )
-        } else {
+        } else if (phase == LockOverlayPhase.SUCCESS || phase == LockOverlayPhase.MISMATCH) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(horizontal = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                BiometricOrbVisualizer(
-                    phase = phase,
-                    orbSize = 140.dp,
-                    surface = surface,
-                    scorePercent = matchScorePercent,
-                    effectivePressure = effectivePressureNorm,
-                    touchIntensity = touchIntensity,
-                    gyroRotationNorm = gyroRotationNorm,
-                    touchVelocityNorm = touchVelocityNorm
-                )
-
-                Spacer(Modifier.height(22.dp))
-
-                AnimatedContent(
-                    targetState = phase,
-                    transitionSpec = {
-                        fadeIn(tween(240)) togetherWith fadeOut(tween(180))
-                    },
-                    label = "heroText"
-                ) { currentPhase ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        val headline = when (currentPhase) {
-                            LockOverlayPhase.LISTENING -> "Listening for your routine..."
-                            LockOverlayPhase.VERIFYING -> "Verifying behavioral signature..."
-                            LockOverlayPhase.SUCCESS -> "Unlocked"
-                            LockOverlayPhase.MISMATCH -> "Routine didn't match"
-                        }
-                        val subtitle = when (currentPhase) {
-                            LockOverlayPhase.LISTENING -> "Tap, hold, or shake naturally"
-                            LockOverlayPhase.VERIFYING -> "Checking timing, shape, and grip"
-                            LockOverlayPhase.SUCCESS -> "Identity verified"
-                            LockOverlayPhase.MISMATCH ->
-                                if (cooldownActive) {
-                                    "Too many failed attempts • Wait ${lockoutRemainingSeconds}s"
-                                } else {
-                                    mismatchMessage ?: "Behavior did not match"
-                                }
-                        }
-                        when (currentPhase) {
-                            LockOverlayPhase.VERIFYING -> {
-                                DecryptedStatusText(
-                                    text = "VERIFYING...",
-                                    loopPulse = true,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = heroTextColor,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                            LockOverlayPhase.MISMATCH -> {
-                                GlitchAlertText(
-                                    text = "UNLOCK FAILED",
-                                    foregroundColor = TapMotionColors.AlertCrimson,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    animationKey = "$attemptsUsed:$mismatchMessage",
-                                    triggerHaptic = false
-                                )
-                            }
-                            else -> {
-                                Text(
-                                    text = headline,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = heroTextColor,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        if (currentPhase == LockOverlayPhase.MISMATCH) {
-                            GlitchAlertText(
-                                text = subtitle,
-                                foregroundColor = heroSubtitleColor,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                animationKey = "$attemptsUsed:$mismatchMessage",
-                                triggerHaptic = false
-                            )
-                        } else {
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = heroSubtitleColor,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                if (phase == LockOverlayPhase.SUCCESS) {
+                    Text(
+                        text = "Unlocked",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = heroTextColor,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Identity verified",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = heroSubtitleColor,
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    val failSubtitle = if (cooldownActive) {
+                        "Too many failed attempts • Wait ${lockoutRemainingSeconds}s"
+                    } else {
+                        mismatchMessage ?: "Behavior did not match"
                     }
+                    GlitchAlertText(
+                        text = "UNLOCK FAILED",
+                        foregroundColor = TapMotionColors.AlertCrimson,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        animationKey = "$attemptsUsed:$mismatchMessage",
+                        triggerHaptic = false
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GlitchAlertText(
+                        text = failSubtitle,
+                        foregroundColor = heroSubtitleColor,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        animationKey = "$attemptsUsed:$mismatchMessage",
+                        triggerHaptic = false
+                    )
                 }
             }
         }

@@ -121,9 +121,11 @@ object AutoSegmenter {
     // Linear acceleration above this (m/s^2) counts as vigorous movement.
     // Energy above which a motion sample counts as vigorous. Raised from 5.0 after
     // a real device showed that picking the phone up off a desk clears 5.0 easily.
-    private const val SHAKE_ENERGY = 8.0f
+    private const val SHAKE_ENERGY = 6.0f
     // Rotation rate above this (rad/s) also counts as vigorous movement.
     private const val SHAKE_GYRO = 1.2f
+    // Maximum quiescent zero-crossing gap (150ms) bridged inside a single shake oscillation.
+    private const val SHAKE_MAX_GAP_NS = 150_000_000L
     // A shake must last at least this long to be deliberate rather than a bump.
     private const val SHAKE_MIN_MS = 200f
     // A shake must actually go back and forth at least three times. Lifting a
@@ -151,9 +153,13 @@ object AutoSegmenter {
         if (stringMode) return rawTouchCount > 20
         if (session.events.size >= 2) return true
         val single = session.events.firstOrNull() ?: return false
-        return (single.kind == SegmentKind.DRAW || single.kind == SegmentKind.STRING) &&
-            single.pathLength >= 120f &&
-            single.touches.size >= 12
+        return when (single.kind) {
+            SegmentKind.DRAW, SegmentKind.STRING ->
+                single.pathLength >= 100f && single.touches.size >= 8
+            SegmentKind.SHAKE ->
+                single.motion.size >= 8
+            else -> false
+        }
     }
 
     /**
@@ -268,19 +274,33 @@ object AutoSegmenter {
         while (i < motion.size) {
             if (!isVigorous(motion[i])) { i++; continue }
 
-            // Extend the run while the motion stays vigorous.
+            // Extend the shake run across brief zero-crossing quiescent dips (up to 150ms),
+            // trimming back to the last genuinely vigorous sample so a sinusoidal shake isn't
+            // shattered into fragments at every direction reversal.
             var j = i
+            var lastVigorous = i
             var peakAccel = 0f
             var peakGyro = 0f
-            while (j < motion.size && isVigorous(motion[j])) {
-                val a = magnitude(motion[j])
-                if (a > peakAccel) peakAccel = a
-                val g = gyroMagnitude(motion[j])
-                if (g > peakGyro) peakGyro = g
-                j++
+            while (j < motion.size) {
+                val sample = motion[j]
+                if (isVigorous(sample)) {
+                    val a = magnitude(sample)
+                    if (a > peakAccel) peakAccel = a
+                    val g = gyroMagnitude(sample)
+                    if (g > peakGyro) peakGyro = g
+                    lastVigorous = j
+                    j++
+                } else {
+                    val gapNs = sample.t - motion[lastVigorous].t
+                    if (gapNs <= SHAKE_MAX_GAP_NS) {
+                        j++
+                    } else {
+                        break
+                    }
+                }
             }
-
-            val window = motion.subList(i, j)
+            val endExclusive = lastVigorous + 1
+            val window = motion.subList(i, endExclusive)
             val durationMs = (window.last().t - window.first().t) / 1_000_000f
 
             // Too short to be a deliberate shake — just a bump while typing.
@@ -314,7 +334,7 @@ object AutoSegmenter {
                     )
                 }
             }
-            i = j
+            i = endExclusive
         }
         return out
     }
@@ -335,24 +355,40 @@ object AutoSegmenter {
     private fun directionReversals(window: List<MotionPoint>): Int {
         if (window.size < 2) return 0
 
-        var reversals = 0
-        var lastSign = 0
+        var accelReversals = 0
+        var lastAccelSign = 0
+        var gyroReversals = 0
+        var lastGyroSign = 0
+        val gyroDeadzone = 0.25f
+
         for (m in window) {
             // Ignore samples inside the noise band around zero, otherwise sensor
             // jitter reads as a direction change.
             val ax = abs(m.accelX); val ay = abs(m.accelY); val az = abs(m.accelZ)
-            if (ax < SHAKE_DEADZONE && ay < SHAKE_DEADZONE && az < SHAKE_DEADZONE) continue
-
-            val v = when {
-                ax >= ay && ax >= az -> m.accelX
-                ay >= az -> m.accelY
-                else -> m.accelZ
+            if (ax >= SHAKE_DEADZONE || ay >= SHAKE_DEADZONE || az >= SHAKE_DEADZONE) {
+                val v = when {
+                    ax >= ay && ax >= az -> m.accelX
+                    ay >= az -> m.accelY
+                    else -> m.accelZ
+                }
+                val sign = if (v > 0f) 1 else -1
+                if (lastAccelSign != 0 && sign != lastAccelSign) accelReversals++
+                lastAccelSign = sign
             }
-            val sign = if (v > 0f) 1 else -1
-            if (lastSign != 0 && sign != lastSign) reversals++
-            lastSign = sign
+
+            val gx = abs(m.gyroX); val gy = abs(m.gyroY); val gz = abs(m.gyroZ)
+            if (gx >= gyroDeadzone || gy >= gyroDeadzone || gz >= gyroDeadzone) {
+                val gv = when {
+                    gx >= gy && gx >= gz -> m.gyroX
+                    gy >= gz -> m.gyroY
+                    else -> m.gyroZ
+                }
+                val gSign = if (gv > 0f) 1 else -1
+                if (lastGyroSign != 0 && gSign != lastGyroSign) gyroReversals++
+                lastGyroSign = gSign
+            }
         }
-        return reversals
+        return maxOf(accelReversals, gyroReversals)
     }
 
     /** Rotation rate magnitude in rad/s. */
@@ -423,16 +459,37 @@ object AutoSegmenter {
             if (!dx.isFinite() || !dy.isFinite()) continue
             travel += sqrt(dx * dx + dy * dy)
         }
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (p in contact) {
+            if (p.x.isFinite()) {
+                if (p.x < minX) minX = p.x
+                if (p.x > maxX) maxX = p.x
+            }
+            if (p.y.isFinite()) {
+                if (p.y < minY) minY = p.y
+                if (p.y > maxY) maxY = p.y
+            }
+        }
+        val maxExtent = if (minX.isFinite() && maxX.isFinite() && minY.isFinite() && maxY.isFinite()) {
+            maxOf(maxX - minX, maxY - minY)
+        } else {
+            0f
+        }
         val spanX = contact.last().x - contact.first().x
         val spanY = contact.last().y - contact.first().y
         val span = if (spanX.isFinite() && spanY.isFinite()) sqrt(spanX * spanX + spanY * spanY) else 0f
 
-        // Ended up near where it started, and quick -> a tap.
-        if (durationMs <= TAP_MAX_MS && span <= TAP_MAX_SPAN_PX) {
+        // Ended up near where it started, and stayed within a small footprint -> a tap.
+        // Closed shapes (circles, triangles, loops) also start/end near the same point,
+        // so requiring maxExtent <= TAP_MAX_SPAN_PX stops quick shapes from becoming TAP.
+        if (durationMs <= TAP_MAX_MS && span <= TAP_MAX_SPAN_PX && maxExtent <= TAP_MAX_SPAN_PX) {
             return SegmentKind.TAP
         }
         // Stayed still for a while -> a hold.
-        if (durationMs >= HOLD_MIN_MS && span <= TAP_MAX_SPAN_PX * 1.5f) {
+        if (durationMs >= HOLD_MIN_MS && span <= TAP_MAX_SPAN_PX * 1.5f && maxExtent <= TAP_MAX_SPAN_PX * 1.5f) {
             return SegmentKind.HOLD
         }
         // Quick, straight, and actually went somewhere -> a swipe.

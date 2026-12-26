@@ -691,6 +691,7 @@ private fun DirectTestUnlockRoute(
     TestRoutineScreen(
         recorder = recorder,
         enrolled = vm.enrolledEvents,
+        enrolledSessions = vm.enrolledSessions(),
         result = testResult,
         onResult = { scored ->
             testResult = scored
@@ -861,15 +862,23 @@ private fun RecorderRoute(
                     recorder = recorder,
                     mode = RecorderMode.ENROLL,
                     enrolled = emptyList(),
+                    stringMode = vm.stringMode,
                     promptTitle = "Take $currentTakeNumber of ${AppViewModel.MAX_TAKES}",
                     promptBody = if (addingTake)
                         "Perform the same routine again, in the same order.\n" +
                             "Consistent rhythm teaches the lock your normal variation."
                     else
                         "Perform your whole routine in one go —\ntap, draw, swipe, or shake.",
+                    bannerMessage = if (addingTake) takeMessage else null,
                     resetKey = recorderEpoch,
                     onFinished = { trace ->
-                        if (trace.touches.isEmpty()) {
+                        val detectedPreview = AutoSegmenter.segment(trace, vm.stringMode)
+                        if (detectedPreview.isEmpty) {
+                            takeMessage = if (trace.touches.isEmpty()) {
+                                "No tap, stroke, or deliberate shake detected. Try again."
+                            } else {
+                                null
+                            }
                             recorderEpoch++
                             return@RecorderScreen
                         }
@@ -952,6 +961,7 @@ private fun RecorderRoute(
                 TestRoutineScreen(
                     recorder = recorder,
                     enrolled = vm.enrolledEvents,
+                    enrolledSessions = vm.enrolledSessions(),
                     result = testResult,
                     onResult = { scored ->
                         testResult = scored

@@ -250,15 +250,14 @@ object Scorer {
      * information back: the centre of the drawing must be close, and its size
      * must be in the same ballpark.
      */
-    fun positionScore(reference: Shape, attempt: Shape): Float {
-        val centreTol = 0.12f   // 12% of the screen
+    fun positionScore(reference: Shape, attempt: Shape, centreTol: Float = 0.18f): Float {
         val dx = (reference.centreX - attempt.centreX).toDouble()
         val dy = (reference.centreY - attempt.centreY).toDouble()
         val centreDiff = sqrt(dx * dx + dy * dy).toFloat()
         val centreScore = (100f * (1f - centreDiff / centreTol)).coerceIn(0f, 100f)
 
         fun sizeScore(ref: Float, act: Float): Float {
-            val tol = (ref * 0.45f).coerceAtLeast(0.06f)
+            val tol = (ref * 0.55f).coerceAtLeast(0.08f)
             return (100f * (1f - abs(act - ref) / tol)).coerceIn(0f, 100f)
         }
         val size = (sizeScore(reference.widthFraction, attempt.widthFraction) +

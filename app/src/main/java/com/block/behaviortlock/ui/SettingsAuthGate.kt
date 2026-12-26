@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -129,8 +130,13 @@ fun SettingsAuthGateScreen(
         if (attemptUsed) return@LaunchedEffect
 
         recorder.clear()
-        recorder.screenWidth = context.resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(1f)
-        recorder.screenHeight = context.resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
+        val initW = context.resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(1f)
+        val initH = context.resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
+        recorder.displayWidthPx = initW
+        recorder.surfaceOffsetX = 0f
+        recorder.surfaceOffsetY = 0f
+        recorder.screenWidth = initW
+        recorder.screenHeight = initH
         recorder.start(SegmentKind.DRAW)
 
         var settleAtMs = 0L
@@ -170,12 +176,18 @@ fun SettingsAuthGateScreen(
                 }
             }
 
-            if (enrolledCount > 0 && cachedEvents.size >= enrolledCount) {
+            val now = SystemClock.elapsedRealtime()
+            val activelyBusy = recorder.isPointerDown || recorder.isShakingNow(now)
+            if (activelyBusy) {
+                if (phase != LockOverlayPhase.LISTENING) {
+                    phase = LockOverlayPhase.LISTENING
+                }
+                settleAtMs = 0L
+            } else if (enrolledCount > 0 && cachedEvents.size >= enrolledCount) {
                 if (phase != LockOverlayPhase.VERIFYING) {
                     phase = LockOverlayPhase.VERIFYING
                 }
-                val now = SystemClock.elapsedRealtime()
-                if (cachedEvents.size != settleCount) {
+                if (cachedEvents.size != settleCount || settleAtMs == 0L) {
                     settleCount = cachedEvents.size
                     settleAtMs = now + SETTINGS_SETTLE_MS
                 }
@@ -233,6 +245,17 @@ fun SettingsAuthGateScreen(
             Box(
                 Modifier
                     .fillMaxSize()
+                    .onSizeChanged { sz ->
+                        if (sz.width > 0 && sz.height > 0) {
+                            val w = sz.width.toFloat()
+                            val h = sz.height.toFloat()
+                            recorder.displayWidthPx = w
+                            recorder.surfaceOffsetX = 0f
+                            recorder.surfaceOffsetY = 0f
+                            recorder.screenWidth = w
+                            recorder.screenHeight = h
+                        }
+                    }
                     .pointerInteropFilter { event ->
                         if (!capturing) return@pointerInteropFilter false
                         recorder.onTouchEvent(event)
@@ -351,44 +374,32 @@ fun SettingsAuthGateScreen(
                 }
             }
 
-            // Center hero prompt
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                BiometricOrbVisualizer(
-                    phase = phase,
-                    orbSize = 140.dp,
-                    effectivePressure = effectivePressure,
-                    touchIntensity = if (touchActive) 1f else 0f,
-                    gyroRotationNorm = liveGyroRate,
-                    touchVelocityNorm = touchVelocity
-                )
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    text = when {
-                        phase == LockOverlayPhase.SUCCESS -> "Settings Unlocked"
-                        attemptUsed -> "Behavioral check failed"
-                        else -> "Verify to open Settings"
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = GeminiColors.TextPrimary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = when {
-                        phase == LockOverlayPhase.SUCCESS -> "Authorizing access…"
-                        attemptUsed -> failureHeadline
-                            ?: "1 behavioral attempt allowed. Verify with Device PIN / Biometrics."
-                        else -> "Perform your routine once, or verify with Device PIN / Biometrics"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = GeminiColors.TextSecondary,
-                    textAlign = TextAlign.Center
-                )
+            // Center feedback shown only after completion/failure so capture space stays completely open.
+            if (phase == LockOverlayPhase.SUCCESS || attemptUsed) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = if (phase == LockOverlayPhase.SUCCESS) "Settings Unlocked" else "Behavioral check failed",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = GeminiColors.TextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (phase == LockOverlayPhase.SUCCESS) {
+                            "Authorizing access…"
+                        } else {
+                            failureHeadline ?: "1 behavioral attempt allowed. Verify with Device PIN / Biometrics."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = GeminiColors.TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
 
             // Bottom floating pill options

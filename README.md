@@ -135,7 +135,7 @@ flowchart TB
 | **Locking** (`LockOverlay`, `LockService`, `Watchdog`) | Engine + capture | Compose (it is a raw `View` on purpose) |
 | **Presentation** (`MainActivity`, `ui/`) | Everything | Sensor hardware |
 
-The engine has **no Android imports at all**, which is why all 71 unit tests run
+The engine has **no Android imports at all**, which is why all 141 unit tests run
 on a plain JVM in about a second with no device or emulator.
 
 > `LockOverlay` deliberately builds its UI with raw `View`s instead of Compose.
@@ -775,7 +775,7 @@ Requires Android Studio (Ladybug or newer) with JDK 17+.
 | Kotlin | 2.4.x *(built into AGP 9 — do **not** apply `kotlin.android`)* |
 | `compileSdk` / `targetSdk` | 37 / 35 |
 | `minSdk` | 29 (Android 10) |
-| Tests | 71 unit tests, plain JVM, no device needed |
+| Tests | 141 unit tests, plain JVM, no device needed |
 
 ```bash
 # Unit tests — the whole engine, in about a second
@@ -811,6 +811,23 @@ on your own lock screen.
 
 Sensors run **only during a gesture**, not continuously — roughly 3–4 mA during
 an unlock, and the app never passively profiles how you hold your phone.
+
+### Hardware-Adaptive Touch Pressure (`PressureFusion`)
+
+Many Android capacitive screens clamp `MotionEvent.getPressure()` to a constant `1.0f`. To measure tap force reliably across every device, `PressureFusion` fuses three signals into a normalized `0.0f..1.0f` `effectivePressure` (excluding `ACTION_UP` lift-off drop-off samples):
+
+1. **Raw Capacitive Pressure:** `MotionEvent.getPressure()` sampled across `DOWN` and `MOVE`.
+2. **Contact Patch Ellipse Area:** `π × (touchMajor / 2) × (touchMinor / 2)` (normalized against `16,000 px²`, fallback `touchMajor / 160 px` or `getSize() / 0.25f`).
+3. **Z-Axis Linear Tap Impulse:** Peak `|accelZ|` within `[t_down - 10ms, t_down + 45ms]` (normalized against `8.0 m/s²`).
+
+- **Live Digitizer Mode** (`max - min > 0.02f` across 3-take enrollment): `0.50 × rawPressure + 0.30 × contactAreaNorm + 0.20 × impactForceZNorm`
+- **Static `1.0f` Auto-Fallback Mode:** `0.65 × contactAreaNorm + 0.35 × impactForceZNorm`
+
+Pressure feeds into `SessionScorer` (`12%–15%` weight + preset gate: `25%` Relaxed / `35%` Standard / `50%` Strict), `SignatureAnalyzer` (`55%` level + `45%` 64-point contour, `12%` weight), `EvaluatorXRay` (`Touch Pressure & Area` axis), and the live **Touch Pressure & Contact Test Pad** inside `Diagnostics`.
+
+### Encrypted Storage (`ProfileCrypto` + `MAGIC_V2`)
+
+Enrolled behavioral templates (including `size`, `touchMajor`, `touchMinor`, and 6-axis motion), security presets, and PBKDF2-HMAC-SHA256 fallback PIN hashes are stored encrypted at rest using **Android Keystore AES-256-GCM** (`profile.enc`, `MAGIC_V2` binary codec).
 
 ### Storage note
 

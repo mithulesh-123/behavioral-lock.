@@ -80,7 +80,9 @@ import com.block.behaviortlock.LockOverlay
 import com.block.behaviortlock.LockService
 import com.block.behaviortlock.Recorder
 import com.block.behaviortlock.dashboardChipLabel
+import com.block.behaviortlock.ui.theme.GlassCard
 import com.block.behaviortlock.ui.theme.TapMotionColors
+import com.block.behaviortlock.ui.theme.glassSurface
 
 // ---------------------------------------------------------------------------
 // DashboardScreen.kt — Kinetic Prism Home / Main Control Hub.
@@ -121,19 +123,15 @@ fun DashboardScreen(
         onPauseOrDispose { }
     }
 
-    KineticTouchEffectsLayer(
-        modifier = Modifier.fillMaxSize(),
-        observePointerEvents = true
+    val navBottomPadding = WindowInsets.safeDrawing
+        .only(WindowInsetsSides.Bottom)
+        .asPaddingValues()
+        .calculateBottomPadding()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
     ) {
-        val navBottomPadding = WindowInsets.safeDrawing
-            .only(WindowInsetsSides.Bottom)
-            .asPaddingValues()
-            .calculateBottomPadding()
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-        ) {
             DashboardTopHeader()
 
             LazyColumn(
@@ -198,7 +196,6 @@ fun DashboardScreen(
                 }
             }
         }
-    }
 }
 
 @Composable
@@ -217,14 +214,12 @@ private fun DashboardTopHeader() {
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .shadow(
-                        elevation = 2.dp,
+                    .glassSurface(
                         shape = CircleShape,
-                        ambientColor = TapMotionLogoPalette.BodyTopGreen.copy(alpha = 0.18f),
-                        spotColor = Color.Black.copy(alpha = 0.08f)
-                    )
-                    .clip(CircleShape)
-                    .background(GeminiColors.CanvasWhite),
+                        fillAlpha = 0.72f,
+                        elevation = 4.dp,
+                        shadowTint = TapMotionLogoPalette.BodyTopGreen
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 TapMotionPadlockLogo(size = 24.dp)
@@ -263,17 +258,11 @@ private fun HeroLockControlHubCard(
         label = "heroShieldTint"
     )
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 4.dp,
-                shape = RoundedCornerShape(28.dp),
-                ambientColor = GeminiColors.PrimaryBlue.copy(alpha = 0.12f),
-                spotColor = Color.Black.copy(alpha = 0.08f)
-            ),
-        shape = RoundedCornerShape(28.dp),
-        color = GeminiColors.CanvasWhite.copy(alpha = 0.92f)
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 28.dp,
+        fillAlpha = 0.62f,
+        elevation = 8.dp
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -340,8 +329,11 @@ private fun HeroLockControlHubCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(TapMotionColors.FrostMist)
+                        .glassSurface(
+                            shape = CircleShape,
+                            fillAlpha = 0.72f,
+                            elevation = 2.dp
+                        )
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Row(
@@ -423,10 +415,11 @@ private fun BehavioralProfileStatusCard(
     onDeleteProfile: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    Surface(
+    GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = GeminiSoftCardColor
+        cornerRadius = 24.dp,
+        fillAlpha = 0.62f,
+        elevation = 8.dp
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -610,8 +603,11 @@ private fun RhythmMetricPill(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(GeminiColors.CanvasWhite.copy(alpha = 0.88f))
+            .glassSurface(
+                cornerRadius = 14.dp,
+                fillAlpha = 0.72f,
+                elevation = 2.dp
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(
@@ -674,17 +670,11 @@ private fun SensorAndPermissionReadinessStrip(
         else -> "IMU Sensors Unavailable"
     }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 2.dp,
-                shape = RoundedCornerShape(24.dp),
-                ambientColor = GeminiColors.PrimaryBlue.copy(alpha = 0.08f),
-                spotColor = Color.Black.copy(alpha = 0.05f)
-            ),
-        shape = RoundedCornerShape(24.dp),
-        color = GeminiColors.CanvasWhite.copy(alpha = 0.92f)
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 24.dp,
+        fillAlpha = 0.62f,
+        elevation = 8.dp
     ) {
         Column(
             modifier = Modifier.padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 16.dp),

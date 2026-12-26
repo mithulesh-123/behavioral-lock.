@@ -5,6 +5,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import com.block.behaviortlock.ui.DiagnosticsBus
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 // ---------------------------------------------------------------------------
@@ -17,6 +18,9 @@ class SensorProbe(private val sensorManager: SensorManager) : SensorEventListene
     private var running = false
 
     private val accel = FloatArray(3)
+    private val estGravity = FloatArray(3)
+    private var haveEstGravity = false
+    private var haveLinearAccel = false
     private val gyro = FloatArray(3)
     private val matrix = FloatArray(9)
     private val orientation = FloatArray(3)
@@ -24,6 +28,8 @@ class SensorProbe(private val sensorManager: SensorManager) : SensorEventListene
     fun start() {
         if (running) return
         running = true
+        haveEstGravity = false
+        haveLinearAccel = false
         val delay = SensorManager.SENSOR_DELAY_UI
         fun reg(type: Int): Boolean {
             val sensor = sensorManager.getDefaultSensor(type) ?: return false
@@ -32,6 +38,7 @@ class SensorProbe(private val sensorManager: SensorManager) : SensorEventListene
             }.getOrDefault(false)
         }
         reg(Sensor.TYPE_ACCELEROMETER)
+        reg(Sensor.TYPE_LINEAR_ACCELERATION)
         reg(Sensor.TYPE_GYROSCOPE)
         if (!reg(Sensor.TYPE_GAME_ROTATION_VECTOR)) {
             reg(Sensor.TYPE_ROTATION_VECTOR)
@@ -50,12 +57,36 @@ class SensorProbe(private val sensorManager: SensorManager) : SensorEventListene
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {
                 System.arraycopy(event.values, 0, accel, 0, 3)
+                if (!haveEstGravity) {
+                    estGravity[0] = event.values[0]
+                    estGravity[1] = event.values[1]
+                    estGravity[2] = event.values[2]
+                    haveEstGravity = true
+                } else {
+                    val alpha = 0.8f
+                    estGravity[0] = alpha * estGravity[0] + (1f - alpha) * event.values[0]
+                    estGravity[1] = alpha * estGravity[1] + (1f - alpha) * event.values[1]
+                    estGravity[2] = alpha * estGravity[2] + (1f - alpha) * event.values[2]
+                }
                 val mag = sqrt(
                     (accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]).toDouble()
                 ).toFloat()
                 if (mag.isFinite()) {
                     DiagnosticsBus.magAccel = mag
                     DiagnosticsBus.push((mag - 9.81f) / 9.81f)
+                }
+                if (!haveLinearAccel) {
+                    val linZ = abs(accel[2] - estGravity[2])
+                    if (linZ.isFinite()) {
+                        DiagnosticsBus.liveAccelZ = maxOf(linZ, DiagnosticsBus.liveAccelZ * 0.72f)
+                    }
+                }
+            }
+            Sensor.TYPE_LINEAR_ACCELERATION -> {
+                haveLinearAccel = true
+                val linZ = abs(event.values[2])
+                if (linZ.isFinite()) {
+                    DiagnosticsBus.liveAccelZ = maxOf(linZ, DiagnosticsBus.liveAccelZ * 0.72f)
                 }
             }
             Sensor.TYPE_GYROSCOPE -> {

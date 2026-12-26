@@ -93,8 +93,9 @@ class LockService : Service() {
 
     private fun showLockUi() {
         if (!LockOverlay.canDraw(this)) {
-            Log.w(TAG, "Overlay permission not granted — notifying user")
+            Log.w(TAG, "Overlay permission not granted — falling back to LockActivity")
             notifyPermissionMissing()
+            runCatching { showLockActivity() }
             return
         }
         LockOverlay.show(this)

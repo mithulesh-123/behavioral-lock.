@@ -61,7 +61,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,10 +75,12 @@ import com.block.behaviortlock.Recorder
 import com.block.behaviortlock.SecurityPreset
 import com.block.behaviortlock.SegmentKind
 import com.block.behaviortlock.SessionScorer
+import com.block.behaviortlock.ShapeBuilder
 import com.block.behaviortlock.Trace
 import com.block.behaviortlock.ui.theme.TapMotionColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------
@@ -133,6 +137,8 @@ fun RecorderScreen(
     onCancel: () -> Unit,
     promptTitle: String? = null,
     promptBody: String? = null,
+    bannerMessage: String? = null,
+    stringMode: Boolean = false,
     preset: SecurityPreset = SecurityPreset.STANDARD,
     resetKey: Int = 0
 ) {
@@ -147,6 +153,10 @@ fun RecorderScreen(
     var bestScore by remember { mutableIntStateOf(0) }
 
     val view = LocalView.current
+    val context = LocalContext.current
+    val displayWidthPx = remember(context) {
+        context.resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(1f)
+    }
     val signals = remember { RecorderVisualSignals() }
     val visualTracker = remember { AuroraMotionVisualTracker() }
     val kineticEffectsState = rememberKineticTouchEffectsState(
@@ -171,6 +181,7 @@ fun RecorderScreen(
 
     fun startRecording() {
         recorder.clear()
+        recorder.displayWidthPx = displayWidthPx
         detected = emptyList()
         matched = emptyList()
         capturedActionCount = 0
@@ -207,7 +218,7 @@ fun RecorderScreen(
     }
 
     // Event-driven segmentation on Dispatchers.Default with zero polling delay or inter-tap wait.
-    LaunchedEffect(running, mode, enrolled, preset) {
+    LaunchedEffect(running, mode, enrolled, stringMode, preset) {
         if (!running) {
             signals.reset()
             if (!stopped) {
@@ -219,15 +230,17 @@ fun RecorderScreen(
 
         suspend fun segmentNow() {
             val live = recorder.liveTouchBuffer
-            if (live.isEmpty()) return
+            val motion = recorder.liveMotionBuffer
+            if (live.isEmpty() && motion.isEmpty()) return
             val (events, matchList, score) = withContext(Dispatchers.Default) {
-                val session = AutoSegmenter.segment(Trace(SegmentKind.DRAW, live, emptyList()))
+                val session = AutoSegmenter.segment(Trace(SegmentKind.DRAW, live, motion), stringMode)
                 if (mode == RecorderMode.UNLOCK && enrolled.isNotEmpty()) {
-                    val res = SessionScorer.compare(
-                        DetectedSession(enrolled, 0f),
-                        DetectedSession(session.events, 0f),
-                        preset
-                    )
+                    val refSession = if (recorder.enrolledSession.isEmpty) {
+                        DetectedSession(enrolled, 0f)
+                    } else {
+                        recorder.enrolledSession
+                    }
+                    val res = SessionScorer.compare(refSession, session, preset)
                     Triple(session.events, res.events.map { it.matched }, res.displayScorePercent)
                 } else {
                     Triple(session.events, emptyList(), 0)
@@ -241,9 +254,22 @@ fun RecorderScreen(
             }
         }
 
-        if (recorder.touchCount > 0) segmentNow()
-        recorder.touchSignals.collect {
-            segmentNow()
+        if (recorder.touchCount > 0 || recorder.motionCount > 0) segmentNow()
+        launch {
+            recorder.touchSignals.collect {
+                segmentNow()
+            }
+        }
+        launch {
+            var lastMotion = recorder.motionCount
+            while (running) {
+                delay(180)
+                val currentMotion = recorder.motionCount
+                if (currentMotion != lastMotion && currentMotion > 0) {
+                    lastMotion = currentMotion
+                    segmentNow()
+                }
+            }
         }
     }
 
@@ -363,6 +389,25 @@ fun RecorderScreen(
                 }
             }
 
+            if (!bannerMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                val bannerShape = RoundedCornerShape(14.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(bannerShape)
+                        .background(TapMotionColors.AmberTint)
+                        .border(BorderStroke(1.dp, TapMotionColors.KineticAmber.copy(alpha = 0.45f)), bannerShape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = bannerMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GeminiColors.TextPrimary
+                    )
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
 
             // Clean zero-blur translucent capture surface (removes heavy BlurMaskFilter & grid shaders)
@@ -380,7 +425,12 @@ fun RecorderScreen(
                     .clip(cardShape)
                     .background(Color.White.copy(alpha = 0.25f))
                     .border(BorderStroke(1.5.dp, borderColor), cardShape)
-                    .onSizeChanged { sz ->
+                    .onGloballyPositioned { coords ->
+                        val pos = coords.positionInWindow()
+                        val sz = coords.size
+                        recorder.displayWidthPx = displayWidthPx
+                        recorder.surfaceOffsetX = pos.x
+                        recorder.surfaceOffsetY = pos.y
                         if (sz.width > 0 && sz.height > 0) {
                             recorder.screenWidth = sz.width.toFloat()
                             recorder.screenHeight = sz.height.toFloat()
@@ -419,60 +469,28 @@ fun RecorderScreen(
                         matched = matched,
                         screenW = recorder.screenWidth,
                         screenH = recorder.screenHeight,
+                        displayWidthPx = displayWidthPx,
+                        surfaceOffsetX = recorder.surfaceOffsetX,
+                        surfaceOffsetY = recorder.surfaceOffsetY,
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Keep center prompt node in place with alpha fade on Tap 1 to prevent relayout lag.
-                    val showCenterPrompt = mode == RecorderMode.UNLOCK || !running || detected.isEmpty()
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 28.dp)
-                            .graphicsLayer { alpha = if (showCenterPrompt) 1f else 0f },
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (mode == RecorderMode.UNLOCK) {
-                            val readyToVerify = enrolled.isNotEmpty() && detected.size >= enrolled.size
-                            val orbPhase = when {
-                                stopped -> if (bestScore >= (preset.minTotalScore * 100f).toInt()) {
-                                    LockOverlayPhase.SUCCESS
-                                } else {
-                                    LockOverlayPhase.MISMATCH
-                                }
-                                running && readyToVerify -> LockOverlayPhase.VERIFYING
-                                else -> LockOverlayPhase.LISTENING
+                    // Keep center entirely open & unobstructed during active recording/verification.
+                    if (!running) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            if (!stopped) {
+                                TapMotionPadlockLogo(size = 52.dp)
+                                Spacer(Modifier.height(16.dp))
                             }
-                            BiometricOrbVisualizer(
-                                phase = orbPhase,
-                                orbSize = 140.dp,
-                                scorePercent = if (stopped) bestScore else null,
-                                effectivePressure = signals.effectivePressure,
-                                touchIntensity = if (signals.touchActive) 1f else 0f,
-                                gyroRotationNorm = signals.liveGyroRate,
-                                touchVelocityNorm = signals.touchVelocity
-                            )
-                            Spacer(Modifier.height(16.dp))
-                        } else if (!running && !stopped) {
-                            TapMotionPadlockLogo(size = 52.dp)
-                            Spacer(Modifier.height(16.dp))
-                        }
 
-                        val isVerifyingUnlock = mode == RecorderMode.UNLOCK &&
-                            ((running && enrolled.isNotEmpty() && detected.size >= enrolled.size) || stopped)
-                        if (isVerifyingUnlock) {
-                            DecryptedStatusText(
-                                text = "VERIFYING...",
-                                loopPulse = true,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = GeminiColors.TextPrimary,
-                                textAlign = TextAlign.Center
-                            )
-                        } else {
                             Text(
                                 text = when {
-                                    running && mode == RecorderMode.UNLOCK -> "Listening for your routine..."
-                                    running -> "Perform your routine here"
+                                    stopped && mode == RecorderMode.UNLOCK -> "Verifying..."
                                     stopped -> "Recording stopped"
                                     else -> headerTitle
                                 },
@@ -480,21 +498,21 @@ fun RecorderScreen(
                                 color = GeminiColors.TextPrimary,
                                 textAlign = TextAlign.Center
                             )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = if (stopped) {
-                                "${capturedActionCount} action(s) captured"
-                            } else {
-                                bodyCopy
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = GeminiColors.TextSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        if (!running && !stopped && mode == RecorderMode.UNLOCK && enrolled.isNotEmpty()) {
-                            Spacer(Modifier.height(16.dp))
-                            EnrolledPreview(enrolled)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (stopped) {
+                                    "${capturedActionCount} action(s) captured"
+                                } else {
+                                    bodyCopy
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = GeminiColors.TextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                            if (!stopped && mode == RecorderMode.UNLOCK && enrolled.isNotEmpty()) {
+                                Spacer(Modifier.height(16.dp))
+                                EnrolledPreview(enrolled)
+                            }
                         }
                     }
 
@@ -744,6 +762,9 @@ private fun EventMarkers(
     matched: List<Boolean>,
     screenW: Float,
     screenH: Float,
+    displayWidthPx: Float = ShapeBuilder.SCREEN_W,
+    surfaceOffsetX: Float = 0f,
+    surfaceOffsetY: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val pending = GeminiColors.IndigoDrift
@@ -751,6 +772,7 @@ private fun EventMarkers(
     Canvas(modifier) {
         val w = screenW.coerceAtLeast(1f)
         val h = screenH.coerceAtLeast(1f)
+        val invScale = displayWidthPx.coerceAtLeast(1f) / ShapeBuilder.SCREEN_W
         detected.forEachIndexed { i, event ->
             val touch = event.touches.firstOrNull() ?: return@forEachIndexed
             val isMatch = matched.getOrNull(i) ?: false
@@ -759,8 +781,10 @@ private fun EventMarkers(
                 isMatch -> MatchGreen
                 else -> errorColor
             }
-            val cx = (touch.x / w).coerceIn(0f, 1f) * size.width
-            val cy = (touch.y / h).coerceIn(0f, 1f) * size.height
+            val localX = touch.x * invScale - surfaceOffsetX
+            val localY = touch.y * invScale - surfaceOffsetY
+            val cx = (localX / w).coerceIn(0f, 1f) * size.width
+            val cy = (localY / h).coerceIn(0f, 1f) * size.height
             drawCircle(
                 color = color.copy(alpha = 0.22f),
                 radius = 28f,

@@ -342,7 +342,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             SessionScorer.isSignatureRoutine(session) &&
             AutoSegmenter.splitIntoContacts(trace.touches).size ==
             AutoSegmenter.splitIntoContacts(existingSession.events.flatMap { it.touches }).size
-        if (!sigCompat && session.summary() != enrolledSummary) {
+        if (!sigCompat && !isTakeSequenceCompatible(existingSession, session)) {
             return Result.Failed(
                 "That is a different routine (\"${session.summary()}\"). " +
                     "Each take must be the same actions in the same order."
@@ -402,6 +402,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         data class Ok(val count: Int) : Result
         data class Failed(val why: String) : Result
     }
+
+    private fun isTakeSequenceCompatible(
+        expected: DetectedSession,
+        actual: DetectedSession
+    ): Boolean {
+        if (expected.events.size != actual.events.size) return false
+        for (i in expected.events.indices) {
+            val e = expected.events[i].kind
+            val a = actual.events[i].kind
+            val compatible = e == a ||
+                ((e == SegmentKind.DRAW || e == SegmentKind.SWIPE || e == SegmentKind.STRING) &&
+                    (a == SegmentKind.DRAW || a == SegmentKind.SWIPE || a == SegmentKind.STRING))
+            if (!compatible) return false
+        }
+        return true
+    }
+
+    fun enrolledSessions(): List<DetectedSession> = profile.allSessions()
 
     fun totalTakes(): Int = if (enrolledTrace == null) 0 else 1 + extraTraces.size
 

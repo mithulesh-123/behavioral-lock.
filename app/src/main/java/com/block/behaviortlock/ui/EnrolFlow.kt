@@ -51,7 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.block.behaviortlock.AutoSegmenter
 import com.block.behaviortlock.DetectedEvent
+import com.block.behaviortlock.DetectedSession
 import com.block.behaviortlock.EvaluatorXRay
+import com.block.behaviortlock.MultiTakeScorer
 import com.block.behaviortlock.Recorder
 import com.block.behaviortlock.SecurityPreset
 import com.block.behaviortlock.SessionResult
@@ -297,6 +299,7 @@ fun EnrolReviewScreen(
 fun TestRoutineScreen(
     recorder: Recorder,
     enrolled: List<DetectedEvent>,
+    enrolledSessions: List<DetectedSession> = emptyList(),
     result: SessionResult?,
     onResult: (SessionResult) -> Unit,
     onBack: () -> Unit,
@@ -314,14 +317,15 @@ fun TestRoutineScreen(
             recorder = recorder,
             mode = RecorderMode.UNLOCK,
             enrolled = enrolled,
+            stringMode = stringMode,
             preset = preset,
             resetKey = attempt,
             onFinished = { trace ->
-                val scored = SessionScorer.compare(
-                    recorder.enrolledSession,
-                    AutoSegmenter.segment(trace, stringMode),
-                    preset
-                )
+                val attemptSession = AutoSegmenter.segment(trace, stringMode)
+                val refs = enrolledSessions.ifEmpty {
+                    if (recorder.enrolledSession.isEmpty) emptyList() else listOf(recorder.enrolledSession)
+                }
+                val scored = MultiTakeScorer.bestOf(refs, attemptSession, preset).best
                 localResult = scored
                 dismissed = false
                 onResult(scored)

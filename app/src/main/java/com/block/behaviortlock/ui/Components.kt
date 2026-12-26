@@ -52,7 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.block.behaviortlock.ui.theme.GlassCard
 import com.block.behaviortlock.ui.theme.TapMotionColors
+import com.block.behaviortlock.ui.theme.glassSurface
 
 // ---------------------------------------------------------------------------
 // Components.kt — Kinetic Prism on Porcelain cards, floating pill bar,
@@ -83,16 +85,10 @@ fun FloatingPillActionBar(
         modifier = modifier
             .fillMaxWidth()
             .height(60.dp)
-            .shadow(
-                elevation = if (enabled) 4.dp else 1.dp,
+            .glassSurface(
                 shape = CircleShape,
-                ambientColor = GeminiColors.PrimaryBlue.copy(alpha = 0.16f),
-                spotColor = Color.Black.copy(alpha = 0.10f)
-            )
-            .clip(CircleShape)
-            .background(
-                if (enabled) GeminiColors.CanvasWhite
-                else GeminiColors.SurfacePill.copy(alpha = 0.85f)
+                fillAlpha = if (enabled) 0.72f else 0.56f,
+                elevation = if (enabled) 8.dp else 2.dp
             )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp),
@@ -169,17 +165,23 @@ fun FloatingPillButton(
     enabled: Boolean = true
 ) {
     val alpha = if (enabled) 1f else 0.42f
+    val isGlassPill = containerColor == GeminiColors.CanvasWhite || containerColor == GeminiColors.SurfacePill
     Box(
         modifier = modifier
             .height(48.dp)
-            .shadow(
-                elevation = if (enabled && containerColor == GeminiColors.CanvasWhite) 4.dp else 0.dp,
-                shape = CircleShape,
-                ambientColor = GeminiColors.PrimaryBlue.copy(alpha = 0.14f),
-                spotColor = Color.Black.copy(alpha = 0.08f)
+            .then(
+                if (isGlassPill) {
+                    Modifier.glassSurface(
+                        shape = CircleShape,
+                        fillAlpha = if (containerColor == GeminiColors.CanvasWhite) 0.72f else 0.62f,
+                        elevation = if (enabled && containerColor == GeminiColors.CanvasWhite) 6.dp else 2.dp
+                    )
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(containerColor)
+                }
             )
-            .clip(CircleShape)
-            .background(containerColor)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center
@@ -306,21 +308,33 @@ fun GeminiPillContainer(
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val isDefaultGlass = containerColor == GeminiColors.CanvasWhite || containerColor == GeminiColors.SurfacePill
     Box(
         modifier = modifier
-            .shadow(
-                elevation = elevation,
-                shape = shape,
-                ambientColor = GeminiColors.PrimaryBlue.copy(alpha = 0.14f),
-                spotColor = Color.Black.copy(alpha = 0.08f)
-            )
-            .clip(shape)
-            .background(containerColor)
             .then(
-                if (borderColor != Color.Transparent) {
-                    Modifier.border(1.dp, borderColor, shape)
+                if (isDefaultGlass) {
+                    Modifier.glassSurface(
+                        shape = shape,
+                        fillAlpha = if (containerColor == GeminiColors.CanvasWhite) 0.72f else 0.64f,
+                        elevation = elevation.coerceAtLeast(4.dp)
+                    )
                 } else {
                     Modifier
+                        .shadow(
+                            elevation = elevation,
+                            shape = shape,
+                            ambientColor = GeminiColors.PrimaryBlue.copy(alpha = 0.14f),
+                            spotColor = Color.Black.copy(alpha = 0.08f)
+                        )
+                        .clip(shape)
+                        .background(containerColor)
+                        .then(
+                            if (borderColor != Color.Transparent) {
+                                Modifier.border(1.dp, borderColor, shape)
+                            } else {
+                                Modifier
+                            }
+                        )
                 }
             )
             .padding(contentPadding),
@@ -329,7 +343,7 @@ fun GeminiPillContainer(
     )
 }
 
-/** A clean borderless rounded card (`24.dp` radius) used across the app. */
+/** A clean frosted-glass rounded card (`24.dp` radius) used across the app. */
 @Composable
 fun SectionCard(
     title: String? = null,
@@ -340,49 +354,55 @@ fun SectionCard(
     content: @Composable () -> Unit
 ) {
     val shape = RoundedCornerShape(24.dp)
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(
-                if (containerColor == GeminiColors.CanvasWhite) {
-                    Modifier.shadow(
-                        elevation = 2.dp,
-                        shape = shape,
-                        ambientColor = GeminiColors.PrimaryBlue.copy(alpha = 0.12f),
-                        spotColor = Color.Black.copy(alpha = 0.06f)
+    if (containerColor == Color.Transparent) {
+        Card(
+            modifier = modifier.fillMaxWidth(),
+            shape = shape,
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        ) {
+            SectionCardInner(title, subtitle, trailing, content)
+        }
+    } else {
+        GlassCard(
+            modifier = modifier.fillMaxWidth(),
+            cornerRadius = 24.dp,
+            fillAlpha = 0.62f,
+            elevation = 8.dp
+        ) {
+            SectionCardInner(title, subtitle, trailing, content)
+        }
+    }
+}
+
+@Composable
+private fun SectionCardInner(
+    title: String?,
+    subtitle: String?,
+    trailing: @Composable (() -> Unit)?,
+    content: @Composable () -> Unit
+) {
+    Column(Modifier.padding(20.dp)) {
+        if (!title.isNullOrBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = GeminiColors.TextPrimary
                     )
-                } else {
-                    Modifier
-                }
-            ),
-        shape = shape,
-        colors = CardDefaults.cardColors(
-            containerColor = containerColor
-        )
-    ) {
-        Column(Modifier.padding(20.dp)) {
-            if (!title.isNullOrBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
+                    if (subtitle != null) {
                         Text(
-                            title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = GeminiColors.TextPrimary
+                            subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = GeminiColors.TextSecondary
                         )
-                        if (subtitle != null) {
-                            Text(
-                                subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = GeminiColors.TextSecondary
-                            )
-                        }
                     }
-                    trailing?.invoke()
                 }
-                Box(Modifier.padding(top = 14.dp)) { content() }
-            } else {
-                content()
+                trailing?.invoke()
             }
+            Box(Modifier.padding(top = 14.dp)) { content() }
+        } else {
+            content()
         }
     }
 }

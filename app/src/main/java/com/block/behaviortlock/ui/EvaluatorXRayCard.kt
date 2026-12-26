@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.block.behaviortlock.EvaluatorXRay
 import com.block.behaviortlock.XRayAxis
+import com.block.behaviortlock.ui.theme.GlassCard
 import com.block.behaviortlock.ui.theme.TapMotionColors
 
 // ---------------------------------------------------------------------------
@@ -122,24 +123,12 @@ fun EvaluatorXRayCard(
     val containerBg = if (compact) TapMotionColors.FrostMist else TapMotionColors.PorcelainWhite.copy(alpha = 0.94f)
     val cardShape = RoundedCornerShape(if (compact) 18.dp else 24.dp)
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(
-                if (compact) {
-                    Modifier
-                } else {
-                    Modifier.shadow(
-                        elevation = 3.dp,
-                        shape = cardShape,
-                        ambientColor = AxisBlue.copy(alpha = 0.10f),
-                        spotColor = Color.Black.copy(alpha = 0.06f)
-                    )
-                }
-            ),
-        shape = cardShape,
-        color = containerBg,
-        border = BorderStroke(1.dp, TapMotionColors.HairlineBorder)
+    GlassCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = if (compact) 18.dp else 24.dp,
+        fillAlpha = if (compact) 0.58f else 0.64f,
+        elevation = if (compact) 4.dp else 8.dp,
+        blurRadius = if (compact) 8.dp else 14.dp
     ) {
         Column(
             modifier = Modifier.padding(if (compact) 14.dp else 18.dp),

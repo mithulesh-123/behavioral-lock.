@@ -430,12 +430,13 @@ object SignatureAnalyzer {
             )
         }
 
-        // 1. Stroke count check.
+        // 1. Stroke count check (allow ±1 stroke tolerance on complex ≥4-stroke signatures outside Strict).
         val countDiff = abs(reference.strokeCount - attempt.strokeCount)
-        val strokeCountOk = countDiff == 0
+        val strokeCountOk = countDiff == 0 ||
+            (reference.strokeCount >= 4 && countDiff <= 1 && preset != SecurityPreset.STRICT)
         val strokeCountScore = when (countDiff) {
             0 -> 100f
-            1 -> if (reference.strokeCount >= 4) 65f else 35f
+            1 -> if (reference.strokeCount >= 4) 80f else 35f
             else -> 0f
         }
 
@@ -498,12 +499,13 @@ object SignatureAnalyzer {
             (0.50f * tempoScore + 0.32f * velContourScore + 0.18f * curvScore)
         }.coerceIn(0f, 100f)
 
-        // 5. Dynamic Pressure Curve contour & level.
-        val pressureMeasured = reference.hasDynamicPressure && reference.meanEffectivePressure.isFinite()
+        // 5. Dynamic Pressure Curve contour & level (skip if attempt sensor lacked pressure telemetry).
+        val pressureMeasured = reference.hasDynamicPressure &&
+            reference.meanEffectivePressure.isFinite() &&
+            attempt.hasDynamicPressure &&
+            attempt.meanEffectivePressure.isFinite()
         val pressureScore = if (!pressureMeasured) {
             100f
-        } else if (!attempt.hasDynamicPressure || !attempt.meanEffectivePressure.isFinite()) {
-            0f
         } else {
             val pTol = max(0.14f, max(reference.meanEffectivePressure, 0.25f) * 0.55f)
             val levelScore = closeness(attempt.meanEffectivePressure, reference.meanEffectivePressure, pTol)
@@ -513,10 +515,9 @@ object SignatureAnalyzer {
         }
 
         val shapeOk = spatialPathScore >= preset.shapeMin && positionScore >= (preset.positionMin - 8f).coerceAtLeast(35f)
-        val timingOk = durationScore >= 45f &&
-            boxSpeedScore >= 45f &&
-            velocityRhythmScore >= 48f &&
-            (!hasAirGaps || airGapScore >= 45f)
+        val timingOk = tempoScore >= 32f &&
+            velocityRhythmScore >= preset.rhythmMin.coerceAtLeast(42f) &&
+            (!hasAirGaps || airGapScore >= 40f)
 
         val combined = if (pressureMeasured) {
             (0.46f * spatialPathScore + 0.34f * velocityRhythmScore + 0.08f * positionScore + 0.12f * pressureScore)

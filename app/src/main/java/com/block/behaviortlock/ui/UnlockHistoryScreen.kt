@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.block.behaviortlock.EvaluatorXRay
 import com.block.behaviortlock.UnlockLogEntry
+import com.block.behaviortlock.ui.theme.GlassCard
 import com.block.behaviortlock.ui.theme.TapMotionColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -230,15 +231,9 @@ private fun UnlockLogCard(
     val badgeFg = if (entry.passed) HistoryMintFg else HistoryWarnFg
     val scoreText = "${entry.score.roundToInt().coerceIn(0, 100)}%"
 
-    Surface(
+    GlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 2.dp,
-                shape = RoundedCornerShape(22.dp),
-                ambientColor = GeminiColors.PrimaryBlue.copy(alpha = 0.08f),
-                spotColor = Color.Black.copy(alpha = 0.05f)
-            )
             .then(
                 if (xray != null) {
                     Modifier.clickable { userExpanded = !userExpanded }
@@ -246,8 +241,9 @@ private fun UnlockLogCard(
                     Modifier
                 }
             ),
-        shape = RoundedCornerShape(22.dp),
-        color = GeminiColors.CanvasWhite.copy(alpha = 0.94f)
+        cornerRadius = 22.dp,
+        fillAlpha = 0.62f,
+        elevation = 8.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(

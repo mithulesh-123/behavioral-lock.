@@ -24,6 +24,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -471,16 +472,20 @@ private fun LockScreenContent(
 
             val now = SystemClock.elapsedRealtime()
             val pointerDown = recorder.isPointerDown
+            val shakingNow = enrolled.events.any { it.kind == SegmentKind.SHAKE } && recorder.isShakingNow(now)
+            val activelyCapturing = pointerDown || shakingNow
             val lastUpMs = recorder.lastActionUpElapsedMs
             val isSignature = SessionScorer.isSignatureRoutine(enrolled)
 
-            if (pointerDown) {
+            if (activelyCapturing) {
                 if (phase != LockOverlayPhase.LISTENING) {
                     phase = LockOverlayPhase.LISTENING
                 }
                 settleAtMs = 0L
             } else if (!enrolled.isEmpty && cachedEvents.isNotEmpty()) {
-                if (!isSignature && cachedEvents.size >= enrolled.events.size && cachedEvents.size != settleCount) {
+                if (!isSignature && cachedEvents.size >= enrolled.events.size &&
+                    (cachedEvents.size != settleCount || settleAtMs == 0L)
+                ) {
                     settleCount = cachedEvents.size
                     settleAtMs = now + IDLE_SETTLE_AFTER_UP_MS
                 }
@@ -496,7 +501,7 @@ private fun LockScreenContent(
                 if (AutoSegmenter.shouldTriggerAutoVerify(
                         enrolled = enrolled,
                         detected = cachedEvents,
-                        isPointerDown = pointerDown,
+                        isPointerDown = activelyCapturing,
                         lastActionUpElapsedMs = lastUpMs,
                         nowElapsedMs = now,
                         settleAtElapsedMs = settleAtMs
@@ -597,6 +602,17 @@ private fun LockScreenContent(
     Box(
         Modifier
             .fillMaxSize()
+            .onSizeChanged { sz ->
+                if (sz.width > 0 && sz.height > 0) {
+                    val w = sz.width.toFloat()
+                    val h = sz.height.toFloat()
+                    recorder.displayWidthPx = w
+                    recorder.surfaceOffsetX = 0f
+                    recorder.surfaceOffsetY = 0f
+                    recorder.screenWidth = w
+                    recorder.screenHeight = h
+                }
+            }
             .pointerInteropFilter { event ->
                 if (!capturing) return@pointerInteropFilter false
                 recorder.onTouchEvent(event)
@@ -673,6 +689,15 @@ private fun LockScreenContent(
                     phase = LockOverlayPhase.SUCCESS
                     true
                 } else {
+                    val updated = ProfileStore.recordFailedAttempt(context)
+                    attempts = updated.failedAttempts
+                    lockoutUntilMs = updated.lockoutUntilMs
+                    lockoutRemainingSec = LockoutPolicy.remainingSeconds(lockoutUntilMs)
+                    mismatchMessage = if (lockoutRemainingSec > 0) {
+                        "Too many failed attempts • Wait ${lockoutRemainingSec}s"
+                    } else {
+                        "Incorrect fallback PIN (${updated.failedAttempts} failed attempts)"
+                    }
                     false
                 }
             },

@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.block.behaviortlock.ui.theme.TapMotionColors
+import com.block.behaviortlock.ui.theme.glassSurface
 
 // ---------------------------------------------------------------------------
 // KineticDock.kt — ReactBits-inspired floating glass-porcelain navigation
@@ -125,19 +127,16 @@ fun KineticDock(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
-                .shadow(
-                    elevation = 6.dp,
+                .glassSurface(
                     shape = CircleShape,
-                    ambientColor = TapMotionColors.CyberElectricPurple.copy(alpha = 0.16f),
-                    spotColor = Color.Black.copy(alpha = 0.10f)
-                ),
-            shape = CircleShape,
-            color = TapMotionColors.PorcelainWhite.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, TapMotionColors.HairlineBorder)
+                    fillAlpha = 0.72f,
+                    elevation = 8.dp,
+                    shadowTint = TapMotionColors.CyberElectricPurple
+                )
         ) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -161,7 +160,12 @@ fun KineticDock(
                         .width(itemWidth)
                         .fillMaxHeight()
                         .clip(CircleShape)
-                        .background(TapMotionColors.PorcelainSkyWash.copy(alpha = 0.72f))
+                        .background(TapMotionColors.PorcelainSkyWash.copy(alpha = 0.76f))
+                        .border(
+                            width = 1.dp,
+                            color = TapMotionColors.VerityCobalt.copy(alpha = 0.20f),
+                            shape = CircleShape
+                        )
                 )
 
                 Row(

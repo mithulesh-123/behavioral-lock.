@@ -76,7 +76,7 @@ object SessionScorer {
 
     private const val MIN_GAP_TOLERANCE_MS = 20f
     private const val GRIP_STEADY_TOLERANCE = 0.60f
-    private const val MIN_HANDHELD_GYRO_VARIANCE = 0.015f
+    private const val MIN_HANDHELD_GYRO_VARIANCE = 0.0010f
     private const val ZERO_VARIANCE_EPSILON = 1e-6f
     private const val RECOIL_PRE_NS = 30_000_000L
     private const val RECOIL_POST_NS = 120_000_000L
@@ -145,7 +145,9 @@ object SessionScorer {
 
         var sequenceOk = countOk
         for (i in 0 until comparable) {
-            if (expected[i].kind != actual[i].kind) {
+            val kindOk = expected[i].kind == actual[i].kind ||
+                (expected[i].kind.isShapeBased() && actual[i].kind.isShapeBased())
+            if (!kindOk) {
                 sequenceOk = false
                 break
             }
@@ -272,15 +274,27 @@ object SessionScorer {
             return Liveness(ok = false, gyroVariance = gyroVar, accelVariance = accelVar)
         }
 
-        val gyroZero = !gyroVar.isFinite() || gyroVar <= ZERO_VARIANCE_EPSILON
-        val accelZero = !accelVar.isFinite() || accelVar <= ZERO_VARIANCE_EPSILON
-        if (gyroZero || accelZero) {
-            return Liveness(ok = false, gyroVariance = gyroVar, accelVariance = accelVar)
+        // Phones lacking a physical gyroscope emit all-zero gyro samples during enrollment;
+        // only enforce gyroscope variance checks when the enrolled baseline actually had gyro data.
+        val enrolledHasGyro = enrolled.motion.any {
+            it.gyroX.isFinite() && it.gyroY.isFinite() && it.gyroZ.isFinite() &&
+                (abs(it.gyroX) > 1e-4f || abs(it.gyroY) > 1e-4f || abs(it.gyroZ) > 1e-4f)
         }
 
-        // During handheld unlocks (not lying flat on a desk), require natural
-        // human micro-tremor gyroscope variance (> 0.015f).
-        val handheldTremorOk = attempt.grip.isFlat || gyroVar > MIN_HANDHELD_GYRO_VARIANCE
+        val accelZero = !accelVar.isFinite() || accelVar <= ZERO_VARIANCE_EPSILON
+        if (accelZero) {
+            return Liveness(ok = false, gyroVariance = gyroVar, accelVariance = accelVar)
+        }
+        if (enrolledHasGyro) {
+            val gyroZero = !gyroVar.isFinite() || gyroVar <= ZERO_VARIANCE_EPSILON
+            if (gyroZero) {
+                return Liveness(ok = false, gyroVariance = gyroVar, accelVariance = accelVar)
+            }
+        }
+
+        // During handheld unlocks (not lying flat on a desk), require natural human
+        // micro-tremor gyroscope variance (> 0.0010f) when hardware gyro is present.
+        val handheldTremorOk = attempt.grip.isFlat || !enrolledHasGyro || gyroVar > MIN_HANDHELD_GYRO_VARIANCE
         return Liveness(
             ok = handheldTremorOk,
             gyroVariance = gyroVar,
@@ -462,8 +476,34 @@ object SessionScorer {
         attempt: DetectedSession,
         preset: SecurityPreset
     ): Grip {
-        val a = enrolled.grip
-        val b = attempt.grip
+        // Pure shake routines swing pitch/roll widely by design, so steady-hold angle gating is skipped.
+        if (enrolled.events.isNotEmpty() && enrolled.events.all { it.kind == SegmentKind.SHAKE }) {
+            return Grip(true, false, 100f)
+        }
+        val a = if (enrolled.events.any { it.kind == SegmentKind.SHAKE }) {
+            val nonShakeMotion = enrolled.events
+                .filter { it.kind != SegmentKind.SHAKE }
+                .flatMap { it.motion }
+            if (nonShakeMotion.size >= 2) {
+                ShapeBuilder.build(Trace(SegmentKind.TAP, emptyList(), nonShakeMotion))
+            } else {
+                enrolled.grip
+            }
+        } else {
+            enrolled.grip
+        }
+        val b = if (enrolled.events.any { it.kind == SegmentKind.SHAKE }) {
+            val nonShakeAttemptMotion = attempt.events
+                .filter { it.kind != SegmentKind.SHAKE }
+                .flatMap { it.motion }
+            if (nonShakeAttemptMotion.size >= 2) {
+                ShapeBuilder.build(Trace(SegmentKind.TAP, emptyList(), nonShakeAttemptMotion))
+            } else {
+                attempt.grip
+            }
+        } else {
+            attempt.grip
+        }
 
         // Flat or attitude-less enrolments disable orientation gating cleanly.
         if (!a.hasGrip) return Grip(true, false, 100f)
@@ -539,7 +579,9 @@ object SessionScorer {
         preset: SecurityPreset,
         digitizerLivePressure: Boolean
     ): EventMatch {
-        if (enrolled.kind != attempt.kind) {
+        val shapeCompatible = enrolled.kind == attempt.kind ||
+            (enrolled.kind.isShapeBased() && attempt.kind.isShapeBased())
+        if (!shapeCompatible) {
             return EventMatch(
                 attempt.kind, 0f, false,
                 "expected ${enrolled.label}, got ${attempt.label}",
@@ -567,7 +609,7 @@ object SessionScorer {
             shapeScore = Scorer.shapeSimilarity(eShape.dots, aShape.dots)
             positionScore = Scorer.positionScore(eShape, aShape)
         } else if (enrolled.kind == SegmentKind.TAP) {
-            positionScore = Scorer.positionScore(eShape, aShape)
+            positionScore = Scorer.positionScore(eShape, aShape, centreTol = 0.24f)
         }
 
         val durationMatters = when (enrolled.kind) {
@@ -587,14 +629,10 @@ object SessionScorer {
         var pressureMeasured = false
         val eEffectivePressure = PressureFusion.effectivePressure(eShape, digitizerLivePressure)
         val aEffectivePressure = PressureFusion.effectivePressure(aShape, digitizerLivePressure)
-        if (eEffectivePressure.isFinite()) {
+        if (eEffectivePressure.isFinite() && aEffectivePressure.isFinite()) {
             pressureMeasured = true
-            pressureScore = if (aEffectivePressure.isFinite()) {
-                val pTol = (maxOf(eEffectivePressure, 0.25f) * 0.55f).coerceAtLeast(0.14f)
-                closeness(aEffectivePressure, eEffectivePressure, pTol)
-            } else {
-                0f
-            }
+            val pTol = (maxOf(eEffectivePressure, 0.25f) * 0.55f).coerceAtLeast(0.14f)
+            pressureScore = closeness(aEffectivePressure, eEffectivePressure, pTol)
         }
 
         var fingerScore = 100f

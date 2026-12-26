@@ -1,33 +1,51 @@
 package com.block.behaviortlock.ui
 
+import android.view.MotionEvent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.block.behaviortlock.PressureFusion
 import com.block.behaviortlock.Recorder
+import com.block.behaviortlock.ui.theme.TapMotionColors
+import java.util.Locale
 
 // ---------------------------------------------------------------------------
 // Diagnostics.kt — live sensor readouts.
@@ -49,6 +67,8 @@ fun DiagnosticsContent(recorder: Recorder) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         IntroCard()
+
+        PressureTestPadCard()
 
         SectionCard(
             title = "Sensor availability",
@@ -90,6 +110,172 @@ fun DiagnosticsContent(recorder: Recorder) {
                 Readout("Tilt X", String.format("%.1f°", DiagnosticsBus.pitch))
                 Readout("Tilt Y", String.format("%.1f°", DiagnosticsBus.roll))
                 Readout("Motion", String.format("%.2f", DiagnosticsBus.magAccel))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PressureTestPadCard() {
+    var fingerPos by remember { mutableStateOf<Offset?>(null) }
+    val padShape = RoundedCornerShape(18.dp)
+    val hasSample = DiagnosticsBus.hasTouchSample
+    val isLive = DiagnosticsBus.isLiveRawDigitizer
+    val eff = DiagnosticsBus.effectivePressure
+    val badgeText = when {
+        !hasSample -> "Tap pad below to probe"
+        isLive -> "Dynamic Digitizer"
+        else -> "Static 1.0f -> Hybrid Fallback Active"
+    }
+    val badgeColor = when {
+        !hasSample -> TapMotionColors.GraphiteMute
+        isLive -> TapMotionColors.BiometricEmerald
+        else -> TapMotionColors.VerityCobalt
+    }
+
+    SectionCard(
+        title = "Touch Pressure & Contact Test Pad",
+        subtitle = "Compare light fingertip vs firm flat-thumb press live"
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusPill(text = badgeText, color = badgeColor)
+                if (hasSample) {
+                    FloatingPillButton(
+                        label = "Reset",
+                        icon = Icons.Outlined.Refresh,
+                        containerColor = TapMotionColors.FrostMist,
+                        onClick = {
+                            DiagnosticsBus.resetTouchTest()
+                            fingerPos = null
+                        }
+                    )
+                }
+            }
+
+            @OptIn(ExperimentalComposeUiApi::class)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(120.dp)
+                    .clip(padShape)
+                    .background(TapMotionColors.FrostMist)
+                    .border(
+                        BorderStroke(
+                            1.2.dp,
+                            if (fingerPos != null) TapMotionColors.VerityCobalt.copy(alpha = 0.65f)
+                            else TapMotionColors.HairlineBorder
+                        ),
+                        padShape
+                    )
+                    .pointerInteropFilter { event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN,
+                            MotionEvent.ACTION_POINTER_DOWN,
+                            MotionEvent.ACTION_MOVE -> {
+                                val idx = event.actionIndex.coerceIn(0, (event.pointerCount - 1).coerceAtLeast(0))
+                                fingerPos = Offset(event.getX(idx), event.getY(idx))
+                                DiagnosticsBus.recordTouchSample(
+                                    pressure = event.getPressure(idx),
+                                    size = event.getSize(idx),
+                                    majorPx = event.getTouchMajor(idx),
+                                    minorPx = event.getTouchMinor(idx),
+                                    accelZ = DiagnosticsBus.liveAccelZ
+                                )
+                                true
+                            }
+                            MotionEvent.ACTION_UP,
+                            MotionEvent.ACTION_CANCEL -> {
+                                fingerPos = null
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                val pos = fingerPos
+                if (pos != null) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val radiusPx = (36f + eff.coerceIn(0f, 1f) * 92f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    TapMotionColors.KineticViolet.copy(alpha = 0.48f),
+                                    TapMotionColors.PulseCyan.copy(alpha = 0.24f),
+                                    Color.Transparent
+                                ),
+                                center = pos,
+                                radius = radiusPx
+                            ),
+                            radius = radiusPx,
+                            center = pos
+                        )
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (hasSample) {
+                            "Effective: ${PressureFusion.formatEffectivePressure(eff)}"
+                        } else {
+                            "Press lightly, then press firmly"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TapMotionColors.ObsidianSlate
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (hasSample) {
+                            if (isLive) "Formula: 50% raw + 30% area + 20% Z-impulse"
+                            else "Formula: 65% contact area + 35% Z-impulse"
+                        } else {
+                            "Samples getPressure(), touchMajor/Minor & |accelZ|"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TapMotionColors.GraphiteMute
+                    )
+                }
+            }
+
+            ReadoutRow {
+                Readout(
+                    "Raw Pressure",
+                    if (hasSample) String.format(Locale.US, "%.2f", DiagnosticsBus.rawPressure) else "—"
+                )
+                Readout(
+                    "Area (px²)",
+                    if (hasSample) String.format(Locale.US, "%.0f", DiagnosticsBus.contactAreaPx2) else "—"
+                )
+                Readout(
+                    "Peak |accelZ|",
+                    if (hasSample || DiagnosticsBus.liveAccelZ > 0f) {
+                        String.format(Locale.US, "%.2f m/s²", maxOf(DiagnosticsBus.peakAccelZ, DiagnosticsBus.liveAccelZ))
+                    } else "—"
+                )
+            }
+            if (hasSample) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Ellipse: %.0f × %.0f px • Size: %.3f",
+                            DiagnosticsBus.touchMajorPx,
+                            DiagnosticsBus.touchMinorPx,
+                            DiagnosticsBus.touchSize
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TapMotionColors.GraphiteMute
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
             }
         }
     }

@@ -3,6 +3,7 @@ package com.block.behaviortlock
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.PixelFormat
 import android.os.Build
@@ -257,9 +258,20 @@ object LockOverlay {
                     startRecording(rec)
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "Failed to attach overlay window", t)
+                Log.e(TAG, "Failed to attach overlay window — falling back to LockActivity", t)
                 owner.destroy()
                 teardownLocked()
+                runCatching {
+                    context.startActivity(
+                        Intent(context, LockActivity::class.java).apply {
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+                            )
+                        }
+                    )
+                }
             }
         }
     }
@@ -313,6 +325,9 @@ object LockOverlay {
                 if (view != null) {
                     view.visibility = View.VISIBLE
                     view.requestFocus()
+                    if (!running && lockoutRemainingSecondsState == 0 && attemptsUsedState < attemptsBeforePin) {
+                        recorder?.let { startRecording(it) }
+                    }
                 } else if (ProfileStore.load(context).lockEnabled) {
                     show(context.applicationContext)
                 }
@@ -447,17 +462,21 @@ object LockOverlay {
 
         val now = SystemClock.elapsedRealtime()
         val pointerDown = rec.isPointerDown
+        val shakingNow = enrolled.events.any { it.kind == SegmentKind.SHAKE } && rec.isShakingNow(now)
+        val activelyCapturing = pointerDown || shakingNow
         val lastUpMs = rec.lastActionUpElapsedMs
         val isSignature = SessionScorer.isSignatureRoutine(enrolled)
 
         if (!enrolled.isEmpty && !judged) {
-            if (pointerDown) {
+            if (activelyCapturing) {
                 if (phaseState != LockOverlayPhase.LISTENING) {
                     phaseState = LockOverlayPhase.LISTENING
                 }
                 settleAtElapsedMs = 0L
             } else if (detected.isNotEmpty()) {
-                if (!isSignature && detected.size >= enrolled.events.size && detected.size != settleEventCount) {
+                if (!isSignature && detected.size >= enrolled.events.size &&
+                    (detected.size != settleEventCount || settleAtElapsedMs == 0L)
+                ) {
                     settleEventCount = detected.size
                     settleAtElapsedMs = now + IDLE_SETTLE_AFTER_UP_MS
                 }
@@ -473,7 +492,7 @@ object LockOverlay {
                 if (AutoSegmenter.shouldTriggerAutoVerify(
                         enrolled = enrolled,
                         detected = detected,
-                        isPointerDown = pointerDown,
+                        isPointerDown = activelyCapturing,
                         lastActionUpElapsedMs = lastUpMs,
                         nowElapsedMs = now,
                         settleAtElapsedMs = settleAtElapsedMs
@@ -725,6 +744,18 @@ object LockOverlay {
                                 finishAttempt()
                                 true
                             } else {
+                                val updated = ProfileStore.recordFailedAttempt(c)
+                                attemptsUsedState = updated.failedAttempts
+                                lockoutUntilMsState = updated.lockoutUntilMs
+                                lockoutRemainingSecondsState = LockoutPolicy.remainingSeconds(lockoutUntilMsState)
+                                mismatchMessageState = if (lockoutRemainingSecondsState > 0) {
+                                    "Too many failed attempts • Wait ${lockoutRemainingSecondsState}s"
+                                } else {
+                                    "Incorrect fallback PIN (${updated.failedAttempts} failed attempts)"
+                                }
+                                if (lockoutRemainingSecondsState > 0) {
+                                    scheduleCooldownTicker()
+                                }
                                 false
                             }
                         },
@@ -753,9 +784,14 @@ object LockOverlay {
 
         root.onRawTouch = { event ->
             if (running) {
-                rec.onTouchEvent(event)
                 val w = root.width.toFloat().coerceAtLeast(screenW)
                 val h = root.height.toFloat().coerceAtLeast(screenH)
+                rec.displayWidthPx = w
+                rec.surfaceOffsetX = 0f
+                rec.surfaceOffsetY = 0f
+                rec.screenWidth = w
+                rec.screenHeight = h
+                rec.onTouchEvent(event)
                 val mintPhase = phaseState == LockOverlayPhase.VERIFYING
                 visualTracker.process(
                     event = event,
